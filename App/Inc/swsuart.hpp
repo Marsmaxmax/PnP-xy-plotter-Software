@@ -1,6 +1,7 @@
 // Single-Wire Software UART
 #pragma once
 
+#include "main.h"
 #include "stm32g0b1xx.h"
 #include <cstdint>
 

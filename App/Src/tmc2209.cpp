@@ -1,3 +1,4 @@
+#include "main.h"
 #include "tmc2209.hpp"
 #include "stm32g0b1xx.h"
 #include "stm32g0xx_hal_gpio.h"
@@ -48,34 +49,34 @@ bool TMC2209::getDiag() {
 }
 
 bool TMC2209::writeRegister(uint8_t address, uint32_t value) {
-    // TODO
+    return false; // TODO
 }
 
 bool TMC2209::readRegister(uint8_t address, uint32_t* value) {
-    // TODO
+    return false; // TODO
 }
 
 bool TMC2209::setCurrent(uint16_t milliamps) {
-    // TODO
+    return false; // TODO
 }
 
 bool TMC2209::setMicrosteps(uint16_t microsteps) {
-    // TODO
+    return false; // TODO
 }
 
 bool TMC2209::stealthChop(bool enable) {
-    // TODO
+    return false; // TODO
 }
 
 bool TMC2209::setStallGuardThreshold(uint8_t threshold) {
-    // TODO
+    return false; // TODO
 }
 
 uint8_t TMC2209::calculateCRC(uint8_t* data, uint8_t length) {
-    // TODO
+    return 0; // TODO
 }
 
 uint8_t TMC2209::calculateIRUN(uint16_t milliamps) {
-    // TODO
+    return 0; // TODO
 }
 

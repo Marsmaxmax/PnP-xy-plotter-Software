@@ -29,7 +29,7 @@ public:
     bool setCurrent(uint16_t milliamps);
     bool setMicrosteps(uint16_t microsteps);
     bool stealthChop(bool enable);
-    bool setStallGuardThreshold(int8_t threshold);
+    bool setStallGuardThreshold(uint8_t threshold);
 
 private:
     SWSUART uart;
