@@ -78,7 +78,7 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-  app_init();
+  
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -96,6 +96,7 @@ int main(void)
   MX_TIM6_Init();
   MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
+  app_init();
   /* USER CODE END 2 */
 
   /* Infinite loop */

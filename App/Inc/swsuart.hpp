@@ -10,20 +10,21 @@ class SWSUART {
 public:
     SWSUART(GPIO_TypeDef* uartPort, uint16_t uartPin);
 
-    void init(GPIO_TypeDef* port, uint16_t pin);
+    void init();
 
-    void sendByte(uint8_t data);
-    uint8_t receiveByte();
+    bool send(const uint8_t* data, uint8_t len );
+    bool busy() const { return busy_; }
+
+    static void onTick();
 
 private:
-
+    void tick();
     GPIO_TypeDef* port_;
     uint16_t pin_;
-    bool busy_;
-    uint8_t byteIdx_;
-    uint8_t bitIdx_;
-    uint8_t len_;
+    uint8_t  pinNum_;
+    volatile bool busy_;
+    uint8_t byteIdx_, bitPos_, len_;
+    uint8_t buf_[12];
 
-    void setModeRX();
-    void setModeTX();
+    static SWSUART* active_;
 };
