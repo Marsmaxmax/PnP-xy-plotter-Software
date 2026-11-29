@@ -5,6 +5,7 @@
 
 #include "tmc2209.hpp"
 #include "swsuart.hpp"
+#include <cstdint>
 
 /*
 fuckin hell, this shits hard
@@ -16,13 +17,17 @@ stepper 3 | PC6  | PB15 | PA8 |PA15| PC7
 stepper 4 | PB3 *| PD2  | PD3 |PB5 | PB4
 */
 
-SWSUART uart(GPIOC, GPIO_PIN_6);
+TMC2209 stepper0(GPIOF, GPIO_PIN_0, GPIOF, GPIO_PIN_1, GPIOA, GPIO_PIN_5, GPIOA, GPIO_PIN_4, GPIOA, GPIO_PIN_0);
 
 void app_init(void) {
-    uart.init();   
-    uint8_t req[4] = {0x05, 0x00, 0x06, 0x6F};
-    uart.send(req, 4, 8);
-    while (uart.busy()) {}
+    uint32_t value;
+    stepper0.init();
+    stepper0.readRegister(0x06, &value);
+
+    // uart.init();   
+    // uint8_t req[4] = {0x05, 0x00, 0x06, 0x6F};
+    // uart.send(req, 4, 8);
+    // while (uart.busy()) {}
 }
 
 void app_loop(void) {
