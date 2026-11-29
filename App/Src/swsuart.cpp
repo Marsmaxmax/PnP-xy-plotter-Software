@@ -5,12 +5,21 @@
 #include <cstdint>
 #include "tim.h"
 
-SWSUART::SWSUART(
-    GPIO_TypeDef* uartPort, uint16_t uartPin
-) {
-    this->port_ = uartPort;
-    this->pin_ = uartPin;
-}
+constexpr uint32_t TIMER_HZ = 64000000; //65 mhz
+constexpr uint32_t BAUD     = 9600;
+constexpr uint32_t ARR_TX   = TIMER_HZ / BAUD - 1;
+constexpr uint32_t ARR_RX   = TIMER_HZ / (4 * BAUD) - 1;
+
+
+
+SWSUART::SWSUART(GPIO_TypeDef* port, uint16_t pin):
+        port_(port), 
+        pin_(pin), 
+        pinNum_(__builtin_ctz(pin)), 
+        busy_(false),
+        len_(0),
+        byteIdx_(0),
+        bitPos_(0) {}
 
 SWSUART* SWSUART::active_ = nullptr;
 
@@ -47,7 +56,7 @@ bool SWSUART::send(const uint8_t* data, uint8_t len, uint8_t rxLen) {
 
     rxExpected_ = rxLen;
     rxDone_ = false;  rxOk_ = false;
-    __HAL_TIM_SET_AUTORELOAD(&htim6, 6666);
+    __HAL_TIM_SET_AUTORELOAD(&htim6, ARR_TX);
     __HAL_TIM_SET_COUNTER(&htim6, 0);
     __HAL_TIM_CLEAR_FLAG(&htim6, TIM_FLAG_UPDATE);
     HAL_TIM_Base_Start_IT(&htim6);
@@ -75,7 +84,7 @@ void SWSUART::tick() {
                 active_ = nullptr;
                 busy_ = false;
             } else {
-                __HAL_TIM_SET_AUTORELOAD(&htim6, 1666);
+                __HAL_TIM_SET_AUTORELOAD(&htim6, ARR_RX);
                 __HAL_TIM_SET_COUNTER(&htim6, 0);
                 rxPos_ = 0; rxTimeout_ = 0; lastHigh_ = false; 
                 rxState_ = RX_WAIT_START;
@@ -128,8 +137,6 @@ void SWSUART::finishRx(bool ok) {
     active_ = nullptr;
     busy_ = false;
 }
-
-
 
 extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim) {
     if (htim->Instance == TIM6) SWSUART::onTick();
