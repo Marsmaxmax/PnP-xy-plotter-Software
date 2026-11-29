@@ -16,16 +16,13 @@ stepper 3 | PC6  | PB15 | PA8 |PA15| PC7
 stepper 4 | PB3  | PD2  | PD3 |PB5 | PB4
 */
 
+SWSUART uart(GPIOB, GPIO_PIN_0);
+
 void app_init(void) {
-    SWSUART uart(GPIOA, GPIO_PIN_0);
-    uart.init();
-    uint8_t d[8] = {0x05, 0, 0, 0, 0, 0, 0, 0};
-    uint32_t t0 = HAL_GetTick();
-    // for (int i = 0; i < 1000; i++) {
-        // while (!uart.send(d, 8)) {}
-        // while (uart.busy()) {}
-    // }
-    // uint32_t ms = HAL_GetTick() - t0;
+    uart.init();   
+    uint8_t req[4] = {0x05, 0x00, 0x06, 0x6F};
+    uart.send(req, 4, 8);
+    while (uart.busy()) {}
 }
 
 void app_loop(void) {

@@ -31,8 +31,8 @@ void SWSUART::init() {
     byteIdx_ = bitPos_ = len_ = 0;
 }
 
-bool SWSUART::send(const uint8_t* data, uint8_t len) {
-    if(busy_ || len == 0 || len > sizeof(buf_)) return false;
+bool SWSUART::send(const uint8_t* data, uint8_t len, uint8_t rxLen) {
+    if (busy_ || len == 0 || len > sizeof(buf_) || rxLen > sizeof(rx_)) return false;
     for (uint8_t i =  0; i< len; i++) buf_[i] = data[i];
     len_ = len;
     byteIdx_ = 0;
@@ -45,6 +45,9 @@ bool SWSUART::send(const uint8_t* data, uint8_t len) {
     port_ -> MODER = (port_ -> MODER &  ~(3u << (2* pinNum_))) | (1u << (2* pinNum_)); 
     port_ -> BSRR = (uint32_t)pin_ << 16;
 
+    rxExpected_ = rxLen;
+    rxDone_ = false;  rxOk_ = false;
+    __HAL_TIM_SET_AUTORELOAD(&htim6, 6666);
     __HAL_TIM_SET_COUNTER(&htim6, 0);
     __HAL_TIM_CLEAR_FLAG(&htim6, TIM_FLAG_UPDATE);
     HAL_TIM_Base_Start_IT(&htim6);
@@ -56,6 +59,7 @@ void SWSUART::onTick() {
 }
 
 void SWSUART::tick() {
+    if (rxState_ != RX_OFF) { rxTick(); return; }
     if(bitPos_ <= 8){
         bool bit = (buf_[byteIdx_] >> (bitPos_ - 1)) & 1;
         port_->BSRR = bit ? pin_ : (uint32_t)pin_ << 16;
@@ -65,15 +69,64 @@ void SWSUART::tick() {
         bitPos_++;
     } else {
         if(++byteIdx_ >= len_) {
-            HAL_TIM_Base_Stop_IT(&htim6);
-            port_ -> MODER &= ~(3u << (2* pinNum_));
-            active_ = nullptr;
-            busy_ = false;
+            port_->MODER &= ~(3u << (2 * pinNum_));
+            if(rxExpected_==0){
+                HAL_TIM_Base_Stop_IT(&htim6);
+                active_ = nullptr;
+                busy_ = false;
+            } else {
+                __HAL_TIM_SET_AUTORELOAD(&htim6, 1666);
+                __HAL_TIM_SET_COUNTER(&htim6, 0);
+                rxPos_ = 0; rxTimeout_ = 0; lastHigh_ = false; 
+                rxState_ = RX_WAIT_START;
+            }
         } else {
             port_ -> BSRR = (uint32_t)pin_ << 16;
             bitPos_ = 1;
         }
     }
+}
+
+void SWSUART::rxTick() {
+    bool v = (port_->IDR & pin_) != 0;
+
+    if (rxState_ == RX_WAIT_START) {
+        if (v) {
+            lastHigh_ = true;
+        } else if (lastHigh_) {                 // fallende Flanke
+            rxState_ = RX_SAMPLE;
+            rxTick_ = 0;  rxBit_ = 0;  rxNext_ = 2;   // erste Probe in der Startbit-Mitte
+            return;
+        }
+        if (++rxTimeout_ > 600) finishRx(false);      // ca. 150 Bitzeiten
+        return;
+    }
+
+    if (++rxTick_ != rxNext_) return;                 // nur in der Bitmitte abtasten
+    rxNext_ += 4;
+
+    switch (rxBit_) {
+    case 0:                                           // Startbit muss noch Low sein
+        if (v) { rxState_ = RX_WAIT_START; lastHigh_ = true; return; }   // Glitch
+        break;
+    case 9:                                           // Stoppbit muss High sein
+        if (!v) { finishRx(false); return; }
+        rx_[rxPos_++] = rxByte_;
+        if (rxPos_ >= rxExpected_) { finishRx(true); return; }
+        rxState_ = RX_WAIT_START;  lastHigh_ = true;  rxTimeout_ = 0;
+        return;
+    default:                                          // Datenbits, LSB zuerst
+        rxByte_ = (rxByte_ >> 1) | (v ? 0x80 : 0x00);
+    }
+    rxBit_++;
+}
+
+void SWSUART::finishRx(bool ok) {
+    HAL_TIM_Base_Stop_IT(&htim6);
+    rxState_ = RX_OFF;
+    rxOk_ = ok;  rxDone_ = true;
+    active_ = nullptr;
+    busy_ = false;
 }
 
 
