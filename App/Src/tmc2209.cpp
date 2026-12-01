@@ -114,17 +114,30 @@ bool TMC2209::setHoldCurrent(uint16_t milliamps) {
     return writeCurrent();
 }
 
+
 bool TMC2209::setMicrosteps(uint8_t microsteps) {
     if(microsteps == 0 || (microsteps & (microsteps - 1)) != 0 || microsteps > 8) {
         return false; // Invalid microsteps value
     }
-    TMC2209::microsteps = microsteps;
+    MICROSTEPS = microsteps;
     return writeChopCONF();
 }
+
+bool TMC2209::setDedge(bool dedge) {
+    DEDGE = dedge;
+    return writeChopCONF();
+}
+
+bool TMC2209::setInterpolation(bool interpolation) {
+    INTERPOLATION = interpolation;
+    return writeChopCONF();
+}
+
 
 bool TMC2209::setStallGuardThreshold(uint8_t threshold) {
     return false; // TODO
 }
+
 
 bool TMC2209::writeCurrent() {
     return writeRegister(0x10, (IHOLD & 0x1F) | ((IRUN & 0x1F) << 8) | ((IHOLDDELAY & 0x0F) << 16));
@@ -133,9 +146,19 @@ bool TMC2209::writeCurrent() {
 bool TMC2209::writeChopCONF() {
     uint8_t REGISTER_CHOPCONF = 0x6C; // Default value for CHOPCONF register
     uint32_t DEFAULT_CHOPCONF = 0x10000053; // Default value for CHOPCONF register
-    uint32_t chopconfValue = (DEFAULT_CHOPCONF & ~(0x1FU << 24)) | ((uint32_t)(microsteps & 0x1F) << 24);
-    
-    return writeRegister(REGISTER_CHOPCONF, chopconfValue);
+    DEFAULT_CHOPCONF = (DEFAULT_CHOPCONF & ~(0x0FU << 24)) | ((uint32_t)(MICROSTEPS & 0x0F) << 24);
+    if(DEDGE){
+        DEFAULT_CHOPCONF |= (1U << 29); // Set DEDGE bit
+    } else {
+        DEFAULT_CHOPCONF &= ~(1U << 29); // Clear DEDGE bit 
+    }
+    if(INTERPOLATION){
+        DEFAULT_CHOPCONF |= (1U << 28); // Set INTERPOLATION bit
+    } else {
+        DEFAULT_CHOPCONF &= ~(1U << 28); // Clear INTERPOLATION bit 
+    }
+
+    return writeRegister(REGISTER_CHOPCONF, DEFAULT_CHOPCONF);
 }
 
 
