@@ -25,10 +25,10 @@ public:
 
     bool writeRegister(uint8_t address, uint32_t value);
     bool readRegister(uint8_t address, uint32_t* value);
-    
-    bool setCurrent(uint16_t milliamps);
-    bool setMicrosteps(uint16_t microsteps);
-    bool stealthChop(bool enable);
+
+    bool setRunCurrent(uint16_t milliamps);
+    bool setHoldCurrent(uint16_t milliamps);
+    bool setMicrosteps(uint8_t microsteps);
     bool setStallGuardThreshold(uint8_t threshold);
 
 private:
@@ -44,6 +44,14 @@ private:
     GPIO_TypeDef* uartPort;
     uint16_t uartPin;
 
+    uint8_t IRUN = 16; // 0-31, 0=0A, 31=1.94A
+    uint8_t IHOLD = 8; // 0-31, 0=0A, 31=1.94A
+    uint8_t IHOLDDELAY = 6; // 0-15, 0=0ms, 15=3.75ms
+ 
+    uint8_t microsteps = 4; // 0x00-0x08, 0=256, 1=128, 2=64, 3=32, 4=16, 5=8, 6=4, 7=2, 8=1
+
     uint8_t calculateCRC(uint8_t* data, uint8_t length);
     uint8_t calculateIRUN(uint16_t milliamps);
+    bool writeCurrent();
+    bool writeChopCONF();
 };

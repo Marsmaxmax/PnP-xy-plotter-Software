@@ -26,19 +26,21 @@ TMC2209::TMC2209(
 
 void TMC2209::init() {
     uart.init();
-    // TODO
+    writeRegister(0x00, 0x140); // GCOFN 0x1C0 in binary 0b 01 0100 0000   CHECK TMC2209 datasheet for register 0x00, GCOFN value https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf
+    writeCurrent();
+    writeChopCONF();
 }
 
 void TMC2209::enable() {
-    // TODO
+    HAL_GPIO_WritePin(enPort, enPin, GPIO_PIN_RESET); // Active low
 }
 
 void TMC2209::disable() {
-    // TODO
+    HAL_GPIO_WritePin(enPort, enPin, GPIO_PIN_SET); // Passive High
 }
 
 void TMC2209::setDir(bool dir) {
-    // TODO
+    
 }
 
 void TMC2209::setStep(bool step) {
@@ -49,8 +51,19 @@ bool TMC2209::getDiag() {
     return HAL_GPIO_ReadPin(diagPort, diagPin) == GPIO_PIN_SET;
 }
 
+
 bool TMC2209::writeRegister(uint8_t address, uint32_t value) {
-    return false; // TODO
+    uint8_t dbytes[4] = {
+        (uint8_t)(value >> 24),
+        (uint8_t)(value >> 16),
+        (uint8_t)(value >> 8),
+        (uint8_t)(value)
+    };
+    uint8_t req[8] = {0x05, 0x00, (uint8_t)(address | 0x80), dbytes[0], dbytes[1], dbytes[2], dbytes[3], 0x00};
+    calculateCRC(req, 8);
+    bool s_ = uart.send(req, 8, 0);
+    while(uart.busy()) {}
+    return s_;
 }
 
 bool TMC2209::readRegister(uint8_t address, uint32_t* value) {
@@ -84,32 +97,54 @@ bool TMC2209::readRegister(uint8_t address, uint32_t* value) {
              ((uint32_t)rx[5] << 8)  |
              ((uint32_t)rx[6]);
 
-    
     return s_;
 }
 
-bool TMC2209::setCurrent(uint16_t milliamps) {
-    return false; // TODO
+
+
+bool TMC2209::setRunCurrent(uint16_t milliamps) {
+    uint8_t irun = calculateIRUN(milliamps);
+    IRUN = irun;
+    return writeCurrent();
 }
 
-bool TMC2209::setMicrosteps(uint16_t microsteps) {
-    return false; // TODO
+bool TMC2209::setHoldCurrent(uint16_t milliamps) {
+    uint8_t ihold = calculateIRUN(milliamps);
+    IHOLD = ihold;
+    return writeCurrent();
 }
 
-bool TMC2209::stealthChop(bool enable) {
-    return false; // TODO
+bool TMC2209::setMicrosteps(uint8_t microsteps) {
+    if(microsteps == 0 || (microsteps & (microsteps - 1)) != 0 || microsteps > 8) {
+        return false; // Invalid microsteps value
+    }
+    TMC2209::microsteps = microsteps;
+    return writeChopCONF();
 }
 
 bool TMC2209::setStallGuardThreshold(uint8_t threshold) {
     return false; // TODO
 }
 
+bool TMC2209::writeCurrent() {
+    return writeRegister(0x10, (IHOLD & 0x1F) | ((IRUN & 0x1F) << 8) | ((IHOLDDELAY & 0x0F) << 16));
+}
+
+bool TMC2209::writeChopCONF() {
+    uint8_t REGISTER_CHOPCONF = 0x6C; // Default value for CHOPCONF register
+    uint32_t DEFAULT_CHOPCONF = 0x10000053; // Default value for CHOPCONF register
+    uint32_t chopconfValue = (DEFAULT_CHOPCONF & ~(0x1FU << 24)) | ((uint32_t)(microsteps & 0x1F) << 24);
+    
+    return writeRegister(REGISTER_CHOPCONF, chopconfValue);
+}
+
+
 uint8_t TMC2209::calculateCRC(uint8_t* data, uint8_t length) { //CRC-8ATM
     uint8_t crc = 0;
     for(uint8_t i = 0; i < length - 1; i++){
         uint8_t byte = data[i];
         for (uint8_t j = 0; j < 8; j++) {
-            if((crc >> 7) ^ (byte & 0x01) != 0) {
+            if(((crc >> 7) ^ (byte & 0x01)) != 0) {
                 crc = (crc << 1) ^ 0x07;
             } else {
                 crc <<= 1;
@@ -122,6 +157,11 @@ uint8_t TMC2209::calculateCRC(uint8_t* data, uint8_t length) { //CRC-8ATM
 }
 
 uint8_t TMC2209::calculateIRUN(uint16_t milliamps) {
-    return 0; // TODO
+    uint8_t RSENSE = 100;
+    uint8_t VFS = 0.325;
+    uint64_t cs1 = (milliamps*32*14142*(RSENSE+20))/(VFS*1000*10000);
+    if(cs1 == 0) return 0;
+    if(cs1 >= 32) return 31;
+    return (uint8_t)cs1 - 1;
 }
 
