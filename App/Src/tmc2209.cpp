@@ -27,7 +27,9 @@ TMC2209::TMC2209(
 void TMC2209::init() {
     disable();
     uart.init();
-    writeRegister(0x00, 0x140); // GCOFN 0x1C0 in binary 0b 01 0100 0000   CHECK TMC2209 datasheet for register 0x00, GCOFN value https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf
+    writeRegister(0x00, 0x0C0); // GCOFN 0x0C0 in binary 0b 00 1100 0000   CHECK TMC2209 datasheet for register 0x00, GCOFN value https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf
+    writeRegister(0x14, 0xc8); // 200 in decimal, 0xC8 in hex, 0b 1100 1000 in binary 200 internal clock cycles between two time events for stallguard to be activated
+    writeRegister(0x13, 0b1011110); // 0x5E in hex, 0b 0101 1110 in binary, TPWMTHRS=94 threashold for spreadcycle and stealthchop  currently about 100mm/s
     writeCurrent();
     writeChopCONF();
 }
@@ -108,11 +110,11 @@ bool TMC2209::setHoldCurrent(uint16_t milliamps) {
 }
 
 
-bool TMC2209::setMicrosteps(uint8_t microsteps) {
-    if(microsteps == 0 || (microsteps & (microsteps - 1)) != 0 || microsteps > 8) {
+bool TMC2209::setMicrosteps(uint8_t mres) {
+    if(mres > 8) {
         return false; // Invalid microsteps value
     }
-    MICROSTEPS = microsteps;
+    MRES = mres;
     return writeChopCONF();
 }
 
@@ -139,7 +141,7 @@ bool TMC2209::writeCurrent() {
 bool TMC2209::writeChopCONF() {
     uint8_t REGISTER_CHOPCONF = 0x6C; // Default value for CHOPCONF register
     uint32_t DEFAULT_CHOPCONF = 0x10000053; // Default value for CHOPCONF register
-    DEFAULT_CHOPCONF = (DEFAULT_CHOPCONF & ~(0x0FU << 24)) | ((uint32_t)(MICROSTEPS & 0x0F) << 24);
+    DEFAULT_CHOPCONF = (DEFAULT_CHOPCONF & ~(0x0FU << 24)) | ((uint32_t)(MRES & 0x0F) << 24);
     if(DEDGE){
         DEFAULT_CHOPCONF |= (1U << 29); // Set DEDGE bit
     } else {
@@ -174,10 +176,12 @@ uint8_t TMC2209::calculateCRC(uint8_t* data, uint8_t length) { //CRC-8ATM
 
 uint8_t TMC2209::calculateIRUN(uint16_t milliamps) {
     uint8_t RSENSE = 100;
-    uint8_t VFS = 0.325;
-    uint64_t cs1 = (milliamps*32*14142*(RSENSE+20))/(VFS*1000*10000);
-    if(cs1 == 0) return 0;
-    if(cs1 >= 32) return 31;
-    return (uint8_t)cs1 - 1;
+    uint16_t VFS = 325;
+    uint64_t cs1 = (uint64_t)(milliamps*32*14142*(RSENSE+20));
+    uint64_t cs2 = (uint64_t)(VFS*RSENSE*1000);
+    uint64_t cs = cs1 / cs2;
+    if(cs == 0) return 0;
+    if(cs >= 32) return 31;
+    return (uint8_t)cs - 1;
 }
 

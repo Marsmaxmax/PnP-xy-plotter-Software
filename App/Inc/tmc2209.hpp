@@ -56,14 +56,11 @@ private:
     uint16_t enPin;
     GPIO_TypeDef* diagPort;
     uint16_t diagPin;
-    GPIO_TypeDef* uartPort;
-    uint16_t uartPin;
 
-    uint8_t IRUN = 16; // 0-31, 0=0A, 31=1.94A
-    uint8_t IHOLD = 8; // 0-31, 0=0A, 31=1.94A
-    uint8_t IHOLDDELAY = 6; // 0-15, 0=0ms, 15=3.75ms
- 
-    uint8_t MICROSTEPS = 4; // 0x00-0x08, 0=256, 1=128, 2=64, 3=32, 4=16, 5=8, 6=4, 7=2, 8=1
+    uint8_t IRUN = 16; // 0-31, 0~=60mA, 31=1.94A
+    uint8_t IHOLD = 8; // 0-31, 0~=60mA, 31=1.94A
+    uint8_t IHOLDDELAY = 6; // 0-15, see datasheet for details 
+    uint8_t MRES = 4; // 0x00-0x08, 0=256, 1=128, 2=64, 3=32, 4=16, 5=8, 6=4, 7=2, 8=1
 
     bool INTERPOLATION = true;
     bool DEDGE = false;
