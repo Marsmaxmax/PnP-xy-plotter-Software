@@ -25,6 +25,7 @@ TMC2209::TMC2209(
 }
 
 void TMC2209::init() {
+    disable();
     uart.init();
     writeRegister(0x00, 0x140); // GCOFN 0x1C0 in binary 0b 01 0100 0000   CHECK TMC2209 datasheet for register 0x00, GCOFN value https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf
     writeCurrent();
@@ -37,14 +38,6 @@ void TMC2209::enable() {
 
 void TMC2209::disable() {
     HAL_GPIO_WritePin(enPort, enPin, GPIO_PIN_SET); // Passive High
-}
-
-void TMC2209::setDir(bool dir) {
-    
-}
-
-void TMC2209::setStep(bool step) {
-    // TODO
 }
 
 bool TMC2209::getDiag() {
@@ -135,7 +128,7 @@ bool TMC2209::setInterpolation(bool interpolation) {
 
 
 bool TMC2209::setStallGuardThreshold(uint8_t threshold) {
-    return false; // TODO
+    return writeRegister(0x40, threshold);
 }
 
 

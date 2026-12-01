@@ -15,11 +15,24 @@ public:
         GPIO_TypeDef* uartPort, uint16_t uartPin // single wire uart
     );
     void init();
-
     void enable();
     void disable();
-    void setDir(bool dir);
-    void setStep(bool step);
+
+    void setDir(bool state) {
+        if (state) {
+            dirPort->BSRR = dirPin;
+        } else {
+            dirPort->BSRR = (uint32_t)dirPin << 16;
+        }
+    }
+
+    void setStep(bool state) {
+        if (state) {
+            stepPort->BSRR = stepPin;
+        } else {
+            stepPort->BSRR = (uint32_t)stepPin << 16;
+        }
+    }
 
     bool getDiag();
 
