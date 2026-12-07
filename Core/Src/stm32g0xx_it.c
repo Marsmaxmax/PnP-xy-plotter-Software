@@ -51,7 +51,7 @@
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
+extern void tick(void);
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
@@ -176,7 +176,9 @@ void TIM6_DAC_LPTIM1_IRQHandler(void)
 void TIM7_LPTIM2_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM7_LPTIM2_IRQn 0 */
-
+  TIM7->SR = ~TIM_SR_UIF;              // Update-Flag löschen
+  tick();
+  return;
   /* USER CODE END TIM7_LPTIM2_IRQn 0 */
   HAL_TIM_IRQHandler(&htim7);
   /* USER CODE BEGIN TIM7_LPTIM2_IRQn 1 */

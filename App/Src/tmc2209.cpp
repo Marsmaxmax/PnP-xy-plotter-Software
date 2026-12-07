@@ -26,6 +26,7 @@ TMC2209::TMC2209(
 
 void TMC2209::init() {
     disable();
+    setStep(false);
     uart.init();
     writeRegister(0x00, 0x0C0); // GCOFN 0x0C0 in binary 0b 00 1100 0000   CHECK TMC2209 datasheet for register 0x00, GCOFN value https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf
     writeRegister(0x14, 0xc8); // 200 in decimal, 0xC8 in hex, 0b 1100 1000 in binary 200 internal clock cycles between two time events for stallguard to be activated
@@ -45,7 +46,6 @@ void TMC2209::disable() {
 bool TMC2209::getDiag() {
     return HAL_GPIO_ReadPin(diagPort, diagPin) == GPIO_PIN_SET;
 }
-
 
 bool TMC2209::writeRegister(uint8_t address, uint32_t value) {
     uint8_t dbytes[4] = {

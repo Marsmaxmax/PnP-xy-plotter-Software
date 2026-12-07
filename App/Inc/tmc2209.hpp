@@ -26,13 +26,20 @@ public:
         }
     }
 
-    void setStep(bool state) {
+    inline void setStep(bool state) {
         if (state) {
+            STEP_HIGH = true;
             stepPort->BSRR = stepPin;
         } else {
+            STEP_HIGH = false;
             stepPort->BSRR = (uint32_t)stepPin << 16;
         }
     }
+    
+    inline void toggleStep() {
+        setStep(!STEP_HIGH);
+    };
+
 
     bool getDiag();
 
@@ -62,8 +69,9 @@ private:
     uint8_t IHOLDDELAY = 6; // 0-15, see datasheet for details 
     uint8_t MRES = 4; // 0x00-0x08, 0=256, 1=128, 2=64, 3=32, 4=16, 5=8, 6=4, 7=2, 8=1
 
+    bool STEP_HIGH = false;
     bool INTERPOLATION = true;
-    bool DEDGE = false;
+    bool DEDGE = true;
 
     uint8_t calculateCRC(uint8_t* data, uint8_t length);
     uint8_t calculateIRUN(uint16_t milliamps);

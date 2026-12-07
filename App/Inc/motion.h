@@ -1,0 +1,40 @@
+#pragma once
+#include <cstdint>
+class TMC2209;
+
+struct Segment {
+    uint32_t count; //Number of steps in this seg
+    int32_t delta; 
+};
+
+struct Motor { //no n_steps. if no movement segments will trigger no toggle step.
+    TMC2209* driver;
+    Segment* seg[8];
+    uint8_t cur_seg; 
+    uint32_t jerk; //in tick/step inital speed so starting value so the time betwween steps doesnt start at infinity. also time from 0 for first step
+    int32_t step_time; //in tick/step time between steps. so the speed of the motor. this is the value that will be changed by the segments. set to jerk in movement_start
+    uint32_t current_step; //Current step in this seg
+    uint32_t last_step_tick;
+    bool dir;
+    bool done;
+};
+
+struct Move{
+    Motor* motors[5];
+    bool homing = false;
+};
+
+
+enum class MoveResult : uint8_t { Running, Done, Homed };
+extern volatile MoveResult last_result;
+uint32_t steps_done(const Motor* m);
+bool movement_start(Move* move);
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void tick();
+#ifdef __cplusplus
+}
+#endif

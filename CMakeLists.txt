@@ -48,6 +48,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/app.cpp
     App/Src/tmc2209.cpp
     App/Src/swsuart.cpp
+    App/Src/motion.cpp
 )
 
 # Add include paths
