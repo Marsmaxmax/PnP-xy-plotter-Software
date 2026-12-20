@@ -41,7 +41,9 @@ public:
     };
 
 
-    bool getDiag();
+    inline bool getDiag() const {
+        return (diagPort->IDR & diagPin) != 0;
+    }
 
     bool writeRegister(uint8_t address, uint32_t value);
     bool readRegister(uint8_t address, uint32_t* value);

@@ -1,85 +1,114 @@
 #include "motion.h"
+#include "stm32g0b1xx.h"
 #include "tmc2209.hpp"
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 
-constexpr int32_t MIN_STEP_TIME = 31; // Minimum step time in ticks. min_step_time = Timer speed (500khz)/(200mm/s(max speed)/ 40mm/r (40mm/per rotation))*200 (fullsteps per rotation) *16 (16 microsteps) 
+constexpr uint32_t TIMER_HZ      = 1000000;               // TIM2: Prescaler 63 bei 64 MHz
+constexpr uint32_t MAX_STEP_RATE = 22600;                  // Steps/s pro Motor (ca. 200 mm/s)
+constexpr int32_t  MIN_STEP_TIME = TIMER_HZ / MAX_STEP_RATE;
+
 
 Move* volatile current_move = nullptr;
-uint32_t tick_count = 0;
 uint8_t active_motors = 0;
-
 volatile MoveResult last_result = MoveResult::Done;
 
-static inline void abort_move(MoveResult r) {
-    TIM7->CR1 &= ~TIM_CR1_CEN;     // Timer sofort aus
+static inline void timer_stop() {
+    TIM2->DIER &= ~TIM_DIER_CC1IE;
+    TIM2->CR1  &= ~TIM_CR1_CEN;
+}
+
+static void end_move(MoveResult r) {
+    timer_stop();
     last_result  = r;
     current_move = nullptr;
 }
 
-bool movement_start(Move* move) {
-    if (current_move != nullptr) return false;
-    tick_count = 0;
-    active_motors = 0;
+static uint32_t earliest_tick(Move* move) {
+    bool found = false;
+    uint32_t best = 0;
     for (int i = 0; i < 5; i++) {
-        Motor* motor = move->motors[i];
-        if (motor != nullptr && motor->seg[0] != nullptr) {
-            motor->driver->enable();
-            motor->driver->setDir(motor->dir);
-            motor->step_time = motor->jerk; // Initialize step time to jerk
-            motor->cur_seg = 0; // Start with the first segment
-            motor->current_step = 0; // Reset current step
-            motor->last_step_tick = 0; // Reset last step tick
-            motor->done = false; // Reset done flag
-            active_motors++;
-        } else if (motor != nullptr) {
-            motor->done = true;      // steht in diesem Move still, zählt nicht mit
+        Motor* m = move->motors[i];
+        if (m == nullptr || m->done) continue;
+        if (!found || (int32_t)(m->next_tick - best) < 0) {
+            best  = m->next_tick;
+            found = true;
         }
     }
+    return best;
+}
+
+bool movement_start(Move* move) {
+    if (current_move != nullptr) return false;
+
+    active_motors = 0;
+
+    for (int i = 0; i < 5; i++) {
+        Motor* motor = move->motors[i];
+        if(motor==nullptr)  continue;
+        if(motor->seg[0]==nullptr) {motor->done=true; continue;}
+        motor->driver->setDir(motor->dir);
+        motor->step_time = motor->jerk; // Initialize step time to jerk
+        motor->next_tick = motor->jerk;
+        motor->cur_seg = 0; // Start with the first segment
+        motor->current_step = 0; // Reset current step
+        motor->done = false; // Reset done flag
+        active_motors++;
+    }
+
     if (active_motors == 0) return false;
+
+    last_result = MoveResult::Running;
+    TIM2->CNT = 0;
+    TIM2->CCR1 = earliest_tick(move);
+    TIM2->SR  = 0;                 // evtl. altes Update-Flag löschen, sonst feuert er sofort
+
     std::atomic_signal_fence(std::memory_order_release);
     current_move = move;
-    TIM7->CNT = 0;
-    TIM7->SR  = 0;                 // evtl. altes Update-Flag löschen, sonst feuert er sofort
-    TIM7->CR1 |= TIM_CR1_CEN;      // Timer starten
+    TIM2->DIER |= TIM_DIER_CC1IE;
+    TIM2->CR1 |=TIM_CR1_CEN;
     return true;
 }
 
-void tick() {
+extern "C" void motion_irq() {
     Move* move = current_move;
-    if (move == nullptr) {
-        return; // No movement in progress
-    }
-    
-    for(int i = 0; i < 5; i++) {
-        Motor* m = move->motors[i];
-        if (m != nullptr && !m->done) {
-            if (move->homing && m->driver->getDiag()) {
-                abort_move(MoveResult::Homed);
+    if(move==nullptr) {timer_stop(); return;}
+    uint32_t now = TIM2->CNT;
+    for(;;){
+        for(int i =0; i<5; i++) {
+            Motor* m = move->motors[i];
+            if(m == nullptr || m->done) continue;
+            if((int32_t)(now-m->next_tick)<0) continue;
+
+            if (move->homing && m->driver->getDiag()) {          // Anschlag erreicht
+                end_move(MoveResult::Homed);
                 return;
             }
+
             Segment* s = m->seg[m->cur_seg];
-            if(s!= nullptr){
-                if(tick_count-m->last_step_tick >= (uint32_t)m->step_time){
-                    m->driver->toggleStep();
-                    m->step_time = m->step_time + s->delta;
-                    if ((int32_t)m->step_time < MIN_STEP_TIME) m->step_time = MIN_STEP_TIME;
-                    m->last_step_tick = tick_count;
-                    m->current_step++;
-                    
-                    if(m->current_step >= s->count){ //check if seg or motormove is done
-                        m->cur_seg++;
-                        m->current_step=0;
-                        if(m->cur_seg >= 8 || m->seg[m->cur_seg] == nullptr){
-                            m->done = true;
-                            if (--active_motors == 0) {
-                                current_move = nullptr;
-                                TIM7->CR1 &= ~TIM_CR1_CEN;   // Timer stoppen
-                            }
-                        }
-                    }     
+            m->driver->toggleStep();
+            m->step_time += s->delta;
+            if (m->step_time < MIN_STEP_TIME) m->step_time = MIN_STEP_TIME;
+            m->next_tick += m->step_time; 
+            m->current_step++;
+
+            if(m->current_step >= s->count) {
+                m->cur_seg++;
+                m->current_step = 0;
+                if(m->cur_seg >= 0 || m->seg[m->cur_seg] == nullptr) {
+                    m->done = true;
+                    if( --active_motors == 0) {
+                        end_move(MoveResult::Done);
+                        return;
+                    }
                 }
             }
         }
+        uint32_t next = earliest_tick(move);
+        TIM2->CCR1 = next;
+
+        now = TIM2->CNT;
+        if((int32_t)(now-next)<0) return;
     }
-    tick_count++;
 }

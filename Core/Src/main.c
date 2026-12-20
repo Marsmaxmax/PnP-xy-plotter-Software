@@ -94,7 +94,7 @@ int main(void)
   MX_I2C1_Init();
   MX_USB_Device_Init();
   MX_TIM6_Init();
-  MX_TIM7_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
   app_init();
   /* USER CODE END 2 */

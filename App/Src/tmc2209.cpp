@@ -43,10 +43,6 @@ void TMC2209::disable() {
     HAL_GPIO_WritePin(enPort, enPin, GPIO_PIN_SET); // Passive High
 }
 
-bool TMC2209::getDiag() {
-    return HAL_GPIO_ReadPin(diagPort, diagPin) == GPIO_PIN_SET;
-}
-
 bool TMC2209::writeRegister(uint8_t address, uint32_t value) {
     uint8_t dbytes[4] = {
         (uint8_t)(value >> 24),

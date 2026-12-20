@@ -26,7 +26,7 @@ TMC2209 stepper3(GPIOB, GPIO_PIN_15, GPIOA, GPIO_PIN_8, GPIOA, GPIO_PIN_15, GPIO
 TMC2209 stepper4(GPIOD, GPIO_PIN_2, GPIOD, GPIO_PIN_3, GPIOB, GPIO_PIN_5, GPIOB, GPIO_PIN_4, GPIOB, GPIO_PIN_3);
 
 
-static Segment seg0 = {1000,0};
+static Segment seg0 = {100000,4};
 
 static Motor motor_a ={};
 static Motor motor_b ={};
@@ -40,27 +40,31 @@ void test() {
     motor_a.driver = &stepper0;
     motor_a.seg[0] = &seg0;
     motor_a.seg[1] = nullptr;
-    motor_a.jerk = 200;
+    motor_a.jerk = 45;
     motor_a.dir=true;
 
     motor_b.driver = &stepper1;
-    motor_b.seg[0] = nullptr;
-    motor_b.jerk = 0;
+    motor_b.seg[0] = &seg0;
+    motor_b.seg[1] = nullptr;
+    motor_b.jerk = 45;
     motor_b.dir=false;
 
     motor_z.driver = &stepper2;
-    motor_z.seg[0] = nullptr;
-    motor_z.jerk = 0;
+    motor_z.seg[0] = &seg0;
+    motor_z.seg[1] = nullptr;
+    motor_z.jerk = 45;
     motor_z.dir=false;
 
     motor_p1.driver = &stepper3;
-    motor_p1.seg[0] = nullptr;
-    motor_p1.jerk = 0;
+    motor_p1.seg[0] = &seg0;
+    motor_p1.seg[1] = nullptr;
+    motor_p1.jerk = 45;
     motor_p1.dir=false;
 
     motor_p2.driver = &stepper4;
-    motor_p2.seg[0] = nullptr;
-    motor_p2.jerk = 0;
+    motor_p2.seg[0] = &seg0;
+    motor_p2.seg[1] = nullptr;
+    motor_p2.jerk = 45;
     motor_p2.dir=false;
 
     test_move.motors[0]=&motor_a;
@@ -81,8 +85,12 @@ void app_init(void) {
     stepper3.init();
     stepper4.init();
 
-    TIM7->DIER |= TIM_DIER_UIE; 
-    // test();
+    stepper0.enable();
+    stepper1.enable();
+    stepper2.enable();
+    stepper3.enable();
+    stepper4.enable();
+    test();
 }
 
 void app_loop(void) {

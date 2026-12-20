@@ -14,7 +14,7 @@ struct Motor { //no n_steps. if no movement segments will trigger no toggle step
     uint32_t jerk; //in tick/step inital speed so starting value so the time betwween steps doesnt start at infinity. also time from 0 for first step
     int32_t step_time; //in tick/step time between steps. so the speed of the motor. this is the value that will be changed by the segments. set to jerk in movement_start
     uint32_t current_step; //Current step in this seg
-    uint32_t last_step_tick;
+    uint32_t next_tick;
     bool dir;
     bool done;
 };

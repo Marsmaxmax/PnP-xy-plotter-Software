@@ -51,15 +51,15 @@
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-extern void tick(void);
+
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
 extern PCD_HandleTypeDef hpcd_USB_DRD_FS;
+extern TIM_HandleTypeDef htim2;
 extern TIM_HandleTypeDef htim6;
-extern TIM_HandleTypeDef htim7;
 /* USER CODE BEGIN EV */
-
+extern void motion_irq(void);
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -157,6 +157,22 @@ void USB_UCPD1_2_IRQHandler(void)
 }
 
 /**
+  * @brief This function handles TIM2 global interrupt.
+  */
+void TIM2_IRQHandler(void)
+{
+  /* USER CODE BEGIN TIM2_IRQn 0 */
+  TIM2->SR = ~TIM_SR_CC1IF;
+  motion_irq();
+  return;
+  /* USER CODE END TIM2_IRQn 0 */
+  HAL_TIM_IRQHandler(&htim2);
+  /* USER CODE BEGIN TIM2_IRQn 1 */
+
+  /* USER CODE END TIM2_IRQn 1 */
+}
+
+/**
   * @brief This function handles TIM6, DAC and LPTIM1 global Interrupts.
   */
 void TIM6_DAC_LPTIM1_IRQHandler(void)
@@ -168,22 +184,6 @@ void TIM6_DAC_LPTIM1_IRQHandler(void)
   /* USER CODE BEGIN TIM6_DAC_LPTIM1_IRQn 1 */
 
   /* USER CODE END TIM6_DAC_LPTIM1_IRQn 1 */
-}
-
-/**
-  * @brief This function handles TIM7 and LPTIM2 global Interrupt.
-  */
-void TIM7_LPTIM2_IRQHandler(void)
-{
-  /* USER CODE BEGIN TIM7_LPTIM2_IRQn 0 */
-  TIM7->SR = ~TIM_SR_UIF;              // Update-Flag löschen
-  tick();
-  return;
-  /* USER CODE END TIM7_LPTIM2_IRQn 0 */
-  HAL_TIM_IRQHandler(&htim7);
-  /* USER CODE BEGIN TIM7_LPTIM2_IRQn 1 */
-
-  /* USER CODE END TIM7_LPTIM2_IRQn 1 */
 }
 
 /* USER CODE BEGIN 1 */
