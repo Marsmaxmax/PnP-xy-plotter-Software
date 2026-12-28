@@ -96,7 +96,7 @@ extern "C" void motion_irq() {
             if(m->current_step >= s->count) {
                 m->cur_seg++;
                 m->current_step = 0;
-                if(m->cur_seg >= 0 || m->seg[m->cur_seg] == nullptr) {
+                if(m->cur_seg >= 8 || m->seg[m->cur_seg] == nullptr) {
                     m->done = true;
                     if( --active_motors == 0) {
                         end_move(MoveResult::Done);
