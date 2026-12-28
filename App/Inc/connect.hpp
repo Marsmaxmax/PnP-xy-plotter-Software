@@ -1,26 +1,15 @@
+// Connect: Transport-Interface (aktuell nur USB CDC). Non-blocking, Ringpuffer.
 #pragma once
 #include <cstdint>
 
 namespace connect {
-    inline constexpr uint16_t MAX_PACKET = 64;        // für USB-FS und CAN-FD gleich
 
-    void     init();                                  // einmal in app_init aufrufen
-    uint16_t available();
-    uint16_t read(uint8_t *dst, uint16_t max);
-    bool     tx_ready();
-    bool     write(const uint8_t *src, uint16_t len); // false bei busy oder len > MAX_PACKET
-    bool     overflowed();
+void     init();                                   // einmal in app_init aufrufen
+uint16_t available();                                // Bytes im RX-Ringpuffer
+bool     send(const uint8_t *src, uint16_t len);      // false wenn TX busy oder len==0
+uint16_t receive(uint8_t *dst, uint16_t max);         // non-blocking, liefert 0..max Bytes
 
-    void     rx_push(const uint8_t *d, uint32_t n);   // nur für die Backends
-}
+} // namespace connect
 
-namespace backend_usb {
-    bool tx_ready();
-    bool tx(const uint8_t *d, uint16_t len);
-}
-
-namespace backend_can {
-    void init();
-    bool tx_ready();
-    bool tx(const uint8_t *d, uint16_t len);
-}
+// Wird aus CDC_Receive_FS (usbd_cdc_if.c) aufgerufen (USB-ISR-Kontext).
+extern "C" void usb_rx_push(const uint8_t *d, uint32_t n);

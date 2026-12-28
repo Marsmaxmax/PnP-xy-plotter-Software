@@ -1,5 +1,1 @@
-#pragma once
-
-enum class ConnType { USB, CAN };
-
-inline constexpr ConnType CONN_TYPE = ConnType::USB;   // <- hier umschalten
+// ENTFERNT: USB/CAN-Umschaltung nicht mehr nötig (nur noch USB-CDC). Datei kann manuell gelöscht werden.

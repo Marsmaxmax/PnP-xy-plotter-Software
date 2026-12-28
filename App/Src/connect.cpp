@@ -1,34 +1,46 @@
+// Connect: USB-CDC-Transport mit RX-Ringpuffer (ISR -> Mainloop), TX non-blocking.
 #include "connect.hpp"
-#include "config.hpp"
+#include "usbd_cdc_if.h"
 
 namespace {
-    constexpr uint16_t RX_SIZE = 1024;
-    uint8_t rx_buf[RX_SIZE];
-    volatile uint16_t rx_head = 0, rx_tail = 0;
-    volatile bool rx_overflow = false;
+constexpr uint16_t RX_SIZE = 1024;               // muss Zweierpotenz sein
+uint8_t rx_buf[RX_SIZE];
+volatile uint16_t rx_head = 0, rx_tail = 0;      // nur Head schreibt die ISR, nur Tail die Loops
+}
+
+extern "C" void usb_rx_push(const uint8_t *d, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint16_t next = (rx_head + 1) & (RX_SIZE - 1);
+        if (next == rx_tail) return;              // Überlauf: Bytes verwerfen, altes verwerfen wäre hier komplexer
+        rx_buf[rx_head] = d[i];
+        rx_head = next;
+    }
 }
 
 namespace connect {
 
 void init()
 {
-    if constexpr (CONN_TYPE == ConnType::CAN) backend_can::init();
-    // USB wird von CubeMX (MX_USB_Device_Init) gestartet
+    // USB wird von CubeMX gestartet (MX_USB_Device_Init in main.c). Nichts zu tun.
 }
 
-void rx_push(const uint8_t *d, uint32_t n)
+uint16_t available()
 {
-    for (uint32_t i = 0; i < n; i++) {
-        uint16_t next = (rx_head + 1) & (RX_SIZE - 1);
-        if (next == rx_tail) { rx_overflow = true; return; }
-        rx_buf[rx_head] = d[i];
-        rx_head = next;
-    }
+    return (rx_head - rx_tail) & (RX_SIZE - 1);
 }
 
-uint16_t available() { return (rx_head - rx_tail) & (RX_SIZE - 1); }
+bool send(const uint8_t *src, uint16_t len)
+{
+    if (len == 0) return false;
+    // CDC_Transmit_FS verlangt nicht-const Buffer -> Kopie in statischen TX-Puffer.
+    static uint8_t tx_buf[256];
+    if (len > sizeof(tx_buf)) len = sizeof(tx_buf);
+    for (uint16_t i = 0; i < len; i++) tx_buf[i] = src[i];
+    return CDC_Transmit_FS(tx_buf, len) == USBD_OK;
+}
 
-uint16_t read(uint8_t *dst, uint16_t max)
+uint16_t receive(uint8_t *dst, uint16_t max)
 {
     uint16_t n = 0;
     while (n < max && rx_tail != rx_head) {
@@ -36,26 +48,6 @@ uint16_t read(uint8_t *dst, uint16_t max)
         rx_tail = (rx_tail + 1) & (RX_SIZE - 1);
     }
     return n;
-}
-
-bool tx_ready()
-{
-    if constexpr (CONN_TYPE == ConnType::USB) return backend_usb::tx_ready();
-    else                                      return backend_can::tx_ready();
-}
-
-bool write(const uint8_t *src, uint16_t len)
-{
-    if (len == 0 || len > MAX_PACKET || !tx_ready()) return false;
-    if constexpr (CONN_TYPE == ConnType::USB) return backend_usb::tx(src, len);
-    else                                      return backend_can::tx(src, len);
-}
-
-bool overflowed()
-{
-    bool f = rx_overflow;
-    rx_overflow = false;
-    return f;
 }
 
 } // namespace connect

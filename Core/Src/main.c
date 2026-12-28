@@ -18,7 +18,6 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "fdcan.h"
 #include "i2c.h"
 #include "tim.h"
 #include "usb_device.h"
@@ -90,7 +89,6 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_FDCAN1_Init();
   MX_I2C1_Init();
   MX_USB_Device_Init();
   MX_TIM6_Init();
