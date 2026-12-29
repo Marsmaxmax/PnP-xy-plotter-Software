@@ -1,1 +1,0 @@
-// ENTFERNT: USB/CAN-Umschaltung nicht mehr nötig (nur noch USB-CDC). Datei kann manuell gelöscht werden.
