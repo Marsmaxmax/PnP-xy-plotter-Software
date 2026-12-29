@@ -51,6 +51,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/motion.cpp
     App/Src/steppers.cpp
     App/Src/connect.cpp
+    App/Src/frame_crc.cpp
 )
 
 # Add include paths

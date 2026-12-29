@@ -1,6 +1,7 @@
 #pragma once
 
 #include "swsuart.hpp"
+#include "frame_crc.hpp"
 
 #include "stm32g0b1xx.h"
 #include <cstdint>
@@ -75,7 +76,13 @@ private:
     bool INTERPOLATION = true;
     bool DEDGE = true;
 
-    uint8_t calculateCRC(uint8_t* data, uint8_t length);
+    // Dünner Wrapper um die gemeinsame CRC-Implementierung (frame_crc.cpp).
+    // Rechnet über die ersten length-1 Bytes und legt das CRC an Stelle [length-1].
+    uint8_t calculateCRC(uint8_t* data, uint8_t length) {
+        uint8_t c = crc8_atm(data, length - 1);
+        data[length - 1] = c;
+        return c;
+    }
     uint8_t calculateIRUN(uint16_t milliamps);
 
     bool writeCurrent();

@@ -1,20 +1,35 @@
-// Connect: USB-CDC-Transport mit RX-Ringpuffer (ISR -> Mainloop), TX non-blocking.
+// Connect: USB-CDC-Transport mit Frame-Protokoll + RX-Ringpuffer (ISR -> Mainloop).
 #include "connect.hpp"
+#include "frame_crc.hpp"
 #include "usbd_cdc_if.h"
 
 extern USBD_HandleTypeDef hUsbDeviceFS;  // definiert in usb_device.c
 
 namespace {
-constexpr uint16_t RX_SIZE = 1024;               // muss Zweierpotenz sein
+constexpr uint16_t RX_SIZE = 1024;               // Ringpuffer, muss Zweierpotenz sein
 uint8_t rx_buf[RX_SIZE];
-volatile uint16_t rx_head = 0, rx_tail = 0;      // nur Head schreibt die ISR, nur Tail die Loops
+volatile uint16_t rx_head = 0, rx_tail = 0;      // Head schreibt nur die ISR, Tail nur die Loops
+
+constexpr uint16_t MAX_PAYLOAD = 512;            // Schutz gegen kaputte LEN-Felder
+
+// TX-SEQ (Host-Seite): hochzählend pro Frame.
+uint8_t tx_seq = 0;
+// RX-SEQ: erwartetes SEQ des nächsten gültigen Frames.
+uint8_t rx_expected = 0;
+
+// Minimaler Frame-Parser über den Roh-Ringpuffer.
+enum class PState : uint8_t { SYNC1, SYNC2, CMD, SEQ, LEN_L, LEN_H, PAYLOAD, CRC };
+PState   p_state = PState::SYNC1;
+uint8_t  p_cmd = 0, p_seq = 0;
+uint16_t p_len = 0, p_got = 0;
+uint8_t *p_payload = nullptr;                    // zeigt in dst von receive_frame
 }
 
 extern "C" void usb_rx_push(const uint8_t *d, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
         uint16_t next = (rx_head + 1) & (RX_SIZE - 1);
-        if (next == rx_tail) return;              // Überlauf: Bytes verwerfen, altes verwerfen wäre hier komplexer
+        if (next == rx_tail) return;              // Überlauf: neues Byte verwerfen
         rx_buf[rx_head] = d[i];
         rx_head = next;
     }
@@ -38,24 +53,97 @@ uint16_t available()
     return (rx_head - rx_tail) & (RX_SIZE - 1);
 }
 
-bool send(const uint8_t *src, uint16_t len)
+bool send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len)
 {
-    if (len == 0) return false;
-    // CDC_Transmit_FS verlangt nicht-const Buffer -> Kopie in statischen TX-Puffer.
-    static uint8_t tx_buf[256];
-    if (len > sizeof(tx_buf)) len = sizeof(tx_buf);
-    for (uint16_t i = 0; i < len; i++) tx_buf[i] = src[i];
-    return CDC_Transmit_FS(tx_buf, len) == USBD_OK;
+    if (len > MAX_PAYLOAD || !tx_ready()) return false;
+
+    // Frame bauen: Sync | cmd | seq | len LE | payload | crc
+    uint8_t head[6] = {
+        0xAA, 0x55,
+        cmd,
+        tx_seq,
+        (uint8_t)(len & 0xFF), (uint8_t)(len >> 8)
+    };
+
+    // CRC über alles vor dem CRC-Byte. Kleiner Stack-Puffer: head + payload.
+    uint8_t crc_src[6 + MAX_PAYLOAD];
+    for (uint16_t i = 0; i < 6; i++) crc_src[i] = head[i];
+    for (uint16_t i = 0; i < len; i++) crc_src[6 + i] = payload[i];
+    uint8_t crc = crc8_atm(crc_src, 6 + len);
+
+    // Über send() geht der Weg ohnehin durch CDC_Transmit_FS -> hier direkt senden:
+    // head+crc in einen stabilen TX-Puffer kopieren.
+    static uint8_t tx_buf[6 + MAX_PAYLOAD + 1];
+    for (uint16_t i = 0; i < 6; i++) tx_buf[i] = head[i];
+    for (uint16_t i = 0; i < len; i++) tx_buf[6 + i] = payload[i];
+    tx_buf[6 + len] = crc;
+
+    tx_seq++;  // auch bei fehlgeschlagenem Senden nicht hochzählen wäre sauberer:
+    if (CDC_Transmit_FS(tx_buf, 6 + len + 1) != USBD_OK) { tx_seq--; return false; }
+    return true;
 }
 
-uint16_t receive(uint8_t *dst, uint16_t max)
+// Ein Byte aus dem Ringpuffer holen (non-blocking). true = Byte geholt.
+static bool ring_get(uint8_t &b)
 {
-    uint16_t n = 0;
-    while (n < max && rx_tail != rx_head) {
-        dst[n++] = rx_buf[rx_tail];
-        rx_tail = (rx_tail + 1) & (RX_SIZE - 1);
+    if (rx_tail == rx_head) return false;
+    b = rx_buf[rx_tail];
+    rx_tail = (rx_tail + 1) & (RX_SIZE - 1);
+    return true;
+}
+
+uint16_t receive_frame(uint8_t *dst, uint16_t max)
+{
+    uint8_t b;
+    while (ring_get(b)) {
+        switch (p_state) {
+        case PState::SYNC1:
+            if (b == 0xAA) p_state = PState::SYNC2;
+            break;
+        case PState::SYNC2:
+            p_state = (b == 0x55) ? PState::CMD : PState::SYNC1; // 0xAA 0xAA -> neu starten
+            break;
+        case PState::CMD:  p_cmd = b;     p_state = PState::SEQ;  break;
+        case PState::SEQ:  p_seq = b;     p_state = PState::LEN_L; break;
+        case PState::LEN_L: p_len  = b;          p_state = PState::LEN_H; break;
+        case PState::LEN_H:
+            p_len |= (uint16_t)b << 8;
+            p_got = 0;
+            if (p_len > MAX_PAYLOAD) {           // LEN kaputt -> Resync auf Sync-Jagd
+                p_state = PState::SYNC1;
+                break;
+            }
+            if (p_len == 0)      { p_state = PState::CRC;   break; }
+            p_got = 0;
+            p_payload = dst;                      // nur gesetzt, solange max passt – Caller garantiert Puffergröße!
+            p_state = PState::PAYLOAD;
+            break;
+        case PState::PAYLOAD:
+            if (p_got < max) dst[p_got] = b;      // zu langes Payload: überzählige Bytes verwerfen
+            p_got++;
+            if (p_got >= p_len) p_state = PState::CRC;
+            break;
+        case PState::CRC: {
+            p_state = PState::SYNC1;               // Zustand zurücksetzen, egal ob Frame gut ist
+            uint8_t crc_src[6 + MAX_PAYLOAD];
+            crc_src[0] = 0xAA; crc_src[1] = 0x55;
+            crc_src[2] = p_cmd; crc_src[3] = p_seq;
+            crc_src[4] = (uint8_t)(p_len & 0xFF); crc_src[5] = (uint8_t)(p_len >> 8);
+            uint16_t n = (p_got < max) ? p_got : max;
+            for (uint16_t i = 0; i < n; i++) crc_src[6 + i] = dst[i];
+            if (crc8_atm(crc_src, 6 + n) != b) break;   // CRC falsch -> Frame verwerfen
+
+            if (p_seq != rx_expected) {                 // SEQ-Mismatch -> Resync annehmen
+                rx_expected = (uint8_t)(p_seq + 1);
+                break;
+            }
+            rx_expected++;
+            return n;                                    // gültiger Frame: Payload zurückgeben
+        }
+        default: p_state = PState::SYNC1; break;
+        }
     }
-    return n;
+    return 0;
 }
 
 } // namespace connect

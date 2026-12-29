@@ -153,23 +153,6 @@ bool TMC2209::writeChopCONF() {
 }
 
 
-uint8_t TMC2209::calculateCRC(uint8_t* data, uint8_t length) { //CRC-8ATM
-    uint8_t crc = 0;
-    for(uint8_t i = 0; i < length - 1; i++){
-        uint8_t byte = data[i];
-        for (uint8_t j = 0; j < 8; j++) {
-            if(((crc >> 7) ^ (byte & 0x01)) != 0) {
-                crc = (crc << 1) ^ 0x07;
-            } else {
-                crc <<= 1;
-            }
-            byte >>= 1;
-        }
-    }
-    data[length - 1] = crc;
-    return crc;
-}
-
 uint8_t TMC2209::calculateIRUN(uint16_t milliamps) {
     uint8_t RSENSE = 100;
     uint16_t VFS = 325;
