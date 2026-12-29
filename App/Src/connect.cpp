@@ -18,7 +18,7 @@ uint8_t tx_seq = 0;
 uint8_t rx_expected = 0;
 
 // Minimaler Frame-Parser über den Roh-Ringpuffer.
-enum class PState : uint8_t { SYNC1, SYNC2, CMD, SEQ, LEN_L, LEN_H, PAYLOAD, CRC };
+enum class PState : uint8_t { SYNC1, SYNC2, CMD, SEQ, LEN_L, LEN_H, PAYLOAD, u8_CRC };
 PState   p_state = PState::SYNC1;
 uint8_t  p_cmd = 0, p_seq = 0;
 uint16_t p_len = 0, p_got = 0;
@@ -113,7 +113,7 @@ uint16_t receive_frame(uint8_t *dst, uint16_t max)
                 p_state = PState::SYNC1;
                 break;
             }
-            if (p_len == 0)      { p_state = PState::CRC;   break; }
+            if (p_len == 0)      { p_state = PState::u8_CRC;   break; }
             p_got = 0;
             p_payload = dst;                      // nur gesetzt, solange max passt – Caller garantiert Puffergröße!
             p_state = PState::PAYLOAD;
@@ -121,9 +121,9 @@ uint16_t receive_frame(uint8_t *dst, uint16_t max)
         case PState::PAYLOAD:
             if (p_got < max) dst[p_got] = b;      // zu langes Payload: überzählige Bytes verwerfen
             p_got++;
-            if (p_got >= p_len) p_state = PState::CRC;
+            if (p_got >= p_len) p_state = PState::u8_CRC;
             break;
-        case PState::CRC: {
+        case PState::u8_CRC: {
             p_state = PState::SYNC1;               // Zustand zurücksetzen, egal ob Frame gut ist
             uint8_t crc_src[6 + MAX_PAYLOAD];
             crc_src[0] = 0xAA; crc_src[1] = 0x55;
