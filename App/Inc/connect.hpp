@@ -5,6 +5,7 @@
 namespace connect {
 
 void     init();                                   // einmal in app_init aufrufen
+bool     tx_ready();                                 // true wenn ein TX-Paket gerade nicht busy ist
 uint16_t available();                                // Bytes im RX-Ringpuffer
 bool     send(const uint8_t *src, uint16_t len);      // false wenn TX busy oder len==0
 uint16_t receive(uint8_t *dst, uint16_t max);         // non-blocking, liefert 0..max Bytes

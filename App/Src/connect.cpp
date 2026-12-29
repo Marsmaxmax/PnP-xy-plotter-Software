@@ -2,6 +2,8 @@
 #include "connect.hpp"
 #include "usbd_cdc_if.h"
 
+extern USBD_HandleTypeDef hUsbDeviceFS;  // definiert in usb_device.c
+
 namespace {
 constexpr uint16_t RX_SIZE = 1024;               // muss Zweierpotenz sein
 uint8_t rx_buf[RX_SIZE];
@@ -23,6 +25,12 @@ namespace connect {
 void init()
 {
     // USB wird von CubeMX gestartet (MX_USB_Device_Init in main.c). Nichts zu tun.
+}
+
+bool tx_ready()
+{
+    auto *hcdc = (USBD_CDC_HandleTypeDef *)hUsbDeviceFS.pClassData;
+    return hcdc != nullptr && hcdc->TxState == 0;
 }
 
 uint16_t available()

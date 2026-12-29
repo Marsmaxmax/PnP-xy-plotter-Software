@@ -1,1 +1,0 @@
-// ENTFERNT: CAN-Backend gelöscht (2025, USB-CDC alleiniger Transport). Datei kann manuell gelöscht werden.

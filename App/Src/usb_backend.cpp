@@ -1,1 +1,0 @@
-// ENTFERNT: Alter USB-Transport-Wrapper gelöscht; CDC-Anbindung läuft jetzt direkt über connect.cpp. Datei kann manuell gelöscht werden.
