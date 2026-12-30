@@ -21,10 +21,11 @@ uint16_t available();                                      // Rohbytes im RX-Rin
 bool     send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len, uint8_t seq);
 
 // Non-blocking: parst den RX-Ringpuffer, liefert bei gültigem Frame (CRC ok,
-// SEQ passend) die Payload-Bytes in dst. seq erhält das SEQ-Byte des geparsten
-// Frames (für die SEQ-Spiegelung der Antwort).
-// Rückgabe: Anzahl Payload-Bytes (0 = nichts bzw. Frame mit LEN=0 – siehe app.cpp).
-uint16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq);
+// SEQ passend) die Payload-Bytes in dst. cmd erhält das CMD-Byte des Headers,
+// seq das SEQ-Byte des Frames (für die SEQ-Spiegelung der Antwort).
+// Rückgabe: Anzahl Payload-Bytes (kann 0 sein, wenn der Frame LEN=0 hat);
+// -1 = kein vollständiger gültiger Frame.
+int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd);
 
 } // namespace connect
 

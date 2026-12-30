@@ -91,7 +91,7 @@ static bool ring_get(uint8_t &b)
     return true;
 }
 
-uint16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq)
+int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd)
 {
     uint8_t b;
     while (ring_get(b)) {
@@ -138,12 +138,13 @@ uint16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq)
             }
             rx_expected++;
             seq = p_seq;                                   // SEQ des Frames für den Dispatcher
-            return n;                                    // gültiger Frame: Payload zurückgeben
+            cmd = p_cmd;                                     // CMD-Byte des Headers (Dispatch in app.cpp)
+            return (int16_t)n;                               // gültiger Frame: Payload zurückgeben (0 möglich bei LEN=0)
         }
         default: p_state = PState::SYNC1; break;
         }
     }
-    return 0;
+    return -1;                                               // kein vollständiger gültiger Frame
 }
 
 } // namespace connect

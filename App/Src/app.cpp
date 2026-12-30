@@ -59,11 +59,10 @@ void app_loop(void) {
   // (0x02..0x08) werden vorerst IGNORIERT (keine Antwort), bis die folgenden
   // Steps sie implementieren. Unbekannte Commands -> NACK(UNKNOWN_CMD).
   static uint8_t payload[512];
-  uint8_t seq = 0;
-  uint16_t n = connect::receive_frame(payload, sizeof(payload), seq);
-  if (n == 0) return;
+  uint8_t seq = 0, cmd = 0;
+  const int16_t n = connect::receive_frame(payload, sizeof(payload), seq, cmd);
+  if (n < 0) return;  // kein vollständiger Frame; n==0 ist ein gültiges LEN=0-Payload
 
-  const uint8_t cmd = payload[0];
   switch (static_cast<Cmd>(cmd)) {
     case CMD_ECHO:
       // ECHO-Antwort: CMD 0x01, gleiches Payload, gespiegelte SEQ (NOTES.md).
