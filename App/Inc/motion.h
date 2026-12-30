@@ -29,6 +29,9 @@ enum class MoveResult : uint8_t { Running, Done, Homed };
 extern volatile MoveResult last_result;
 uint32_t steps_done(const Motor* m);
 bool movement_start(Move* move);
+// Step 3: true während ein Move läuft (current_move != nullptr).
+// Busy-Regeln aus NOTES.md; wird ab Step 7 (START) ebenfalls genutzt.
+bool move_busy();
 
 
 #ifdef __cplusplus

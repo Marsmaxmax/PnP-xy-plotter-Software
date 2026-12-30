@@ -18,12 +18,35 @@ TMC2209 stepper2(GPIOB, GPIO_PIN_10, GPIOB, GPIO_PIN_11, GPIOB, GPIO_PIN_14, GPI
 TMC2209 stepper3(GPIOB, GPIO_PIN_15, GPIOA, GPIO_PIN_8, GPIOA, GPIO_PIN_15, GPIOC, GPIO_PIN_7, GPIOC, GPIO_PIN_6);
 TMC2209 stepper4(GPIOD, GPIO_PIN_2, GPIOD, GPIO_PIN_3, GPIOB, GPIO_PIN_5, GPIOB, GPIO_PIN_4, GPIOB, GPIO_PIN_3);
 
+// Step 3: Motor-Instanzen + persistentes Segment-Storage liegen hier (siehe
+// steppers.hpp). seg_storage muss persistent leben, weil Motor::seg[8] nur
+// Pointer hält. Beim Start sind alle seg[] = nullptr (statische Nullinitialisierung),
+// geladene Segmente werden per set_motor_segments() hereinkopiert.
+static Segment seg_storage[5][8];
+static Motor   motor_instances[5];
+
+Motor* motor_at(uint8_t idx) {
+    if (idx > 4) return nullptr;
+    return &motor_instances[idx];
+}
+
+bool set_motor_segments(uint8_t idx, const Segment* src, uint8_t n_seg) {
+    if (idx > 4 || n_seg > 8) return false;
+    Motor& m = motor_instances[idx];
+    for (uint8_t i = 0; i < 8; i++) {
+        if (i < n_seg) seg_storage[idx][i] = src[i];   // Werte ins persistente Storage
+        m.seg[i] = (i < n_seg) ? &seg_storage[idx][i] : nullptr;
+    }
+    return true;
+}
+
 void stepper_init() {
-    stepper0.init();
-    stepper1.init();
-    stepper2.init();
-    stepper3.init();
-    stepper4.init();
+    TMC2209* drivers[5] = {&stepper0, &stepper1, &stepper2, &stepper3, &stepper4};
+    for (int i = 0; i < 5; i++) {
+        motor_instances[i].driver = drivers[i];
+        motor_instances[i].done   = true;  // ohne geladene Segmente gilt der Motor als fertig
+        drivers[i]->init();
+    }
 }
 
 void stepper_loop() {

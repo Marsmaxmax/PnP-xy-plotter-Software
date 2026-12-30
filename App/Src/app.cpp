@@ -1,5 +1,6 @@
 #include "app.h"
 #include "connect.hpp"
+#include "motion.h"   // Motor, Segment, move_busy() (Step 3)
 #include "steppers.hpp"
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,38 @@ static void send_nack(uint8_t seq, NackReason reason) {
   connect::send_frame(static_cast<uint8_t>(RESP_NACK), &r, 1, seq);
 }
 
+// Step 3: LOAD_MOTOR (0x02).
+// Payload: motor u8, dir u8, n_seg u8, n_seg×Segment (count u32 LE + delta i32 LE).
+// Prüf-Reihenfolge (dokumentiert): BUSY -> Mindestlänge -> motor -> n_seg -> exakte LEN.
+// n_seg=0 ist erlaubt (segmentloser Motor; motion.cpp behandelt seg[0]==nullptr als done).
+static void handle_load_motor(const uint8_t* payload, uint16_t n, uint8_t seq) {
+  if (move_busy()) { send_nack(seq, BUSY); return; }
+  if (n < 3) { send_nack(seq, BAD_LEN); return; }
+
+  const uint8_t motor_idx = payload[0];
+  if (motor_idx > 4) { send_nack(seq, BAD_MOTOR); return; }
+
+  const uint8_t n_seg = payload[2];
+  if (n_seg > 8) { send_nack(seq, BAD_PARAM); return; }
+
+  if ((uint32_t)n != 3u + 8u * (uint32_t)n_seg) { send_nack(seq, BAD_LEN); return; }
+
+  Segment segs[8];
+  for (uint8_t i = 0; i < n_seg; i++) {
+    const uint8_t* p = payload + 3 + 8u * i;
+    segs[i].count = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                    ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    const uint32_t d = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                       ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+    segs[i].delta = static_cast<int32_t>(d);
+  }
+
+  Motor* m = motor_at(motor_idx);
+  m->dir = (payload[1] != 0);            // dir: 0=false, ungleich 0=true
+  set_motor_segments(motor_idx, segs, n_seg);
+  connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
+}
+
 void app_init(void) {
   connect::init();
   stepper_init();
@@ -70,6 +103,9 @@ void app_loop(void) {
       break;
 
     case CMD_LOAD_MOTOR:
+      handle_load_motor(payload, static_cast<uint16_t>(n), seq);
+      break;
+
     case CMD_QUERY:
     case CMD_MOTOR_ON:
     case CMD_MOTOR_OFF:

@@ -39,6 +39,10 @@ static uint32_t earliest_tick(Move* move) {
     return best;
 }
 
+bool move_busy() {
+    return current_move != nullptr;
+}
+
 bool movement_start(Move* move) {
     if (current_move != nullptr) return false;
 
