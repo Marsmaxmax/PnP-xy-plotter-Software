@@ -1,4 +1,5 @@
-"""Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR) und Step 4 (QUERY/STATUS).
+"""Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR), Step 4 (QUERY/STATUS)
+und Step 5 (MOTOR_ON/MOTOR_OFF).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
@@ -18,6 +19,11 @@ Tests:
   Test 6 (Step 4): QUERY vor Load -> STATUS idle (state=1, alle n_seg=0).
   Test 7 (Step 4): QUERY nach Load – n_seg/step_summe pro Motor exakt wie gesendet;
           LEN-Lüge bei QUERY (LEN>0) -> NACK 0x02.
+  Test 8 (Step 5): MOTOR_ON/OFF für jeden Motor 0..4 -> ACK (0x80, leeres Payload,
+          gespiegelte SEQ). Driver-EN ist ohne Bewegung nicht sichtbar am Move;
+          Verifikation via Strom/Geräusch oder später.
+  Test 9 (Step 5): MOTOR_ON motor=5 -> NACK 0x03; LEN≠1 (LEN=0 und LEN=2)
+          -> NACK 0x02.
 
 SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
 sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
@@ -37,6 +43,8 @@ BAUD = 115200  # CDC ignoriert die Baudrate, ist aber harmlos
 CMD_ECHO = 0x01
 CMD_LOAD_MOTOR = 0x02
 CMD_QUERY = 0x03
+CMD_MOTOR_ON = 0x04
+CMD_MOTOR_OFF = 0x05
 CMD_UNKNOWN_TEST = 0x7F
 RESP_STATUS = 0x82
 RESP_ACK = 0x80
@@ -350,9 +358,52 @@ def test_load_motor_negative(ser: serial.Serial, seq_start: int) -> tuple[bool, 
     return ok, seq
 
 
+def test_motor_on_off_positive(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 8 (Step 5): MOTOR_ON/OFF für jeden Motor 0..4 -> ACK.
+
+    ON und OFF jeweils für alle 5 Motoren; Antwort muss ACK (0x80) mit leeres
+    Payload und gespiegelter SEQ sein. Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+    for cmd in (CMD_MOTOR_ON, CMD_MOTOR_OFF):
+        for motor in range(5):
+            ser.reset_input_buffer()
+            ser.write(build_frame(cmd, seq, bytes([motor])))
+            ser.flush()
+            name = "MOTOR_ON" if cmd == CMD_MOTOR_ON else "MOTOR_OFF"
+            ok &= expect_response(ser, seq, RESP_ACK, b"", f"{name} motor={motor}")
+            seq += 1
+    return ok, seq
+
+
+def test_motor_on_off_negative(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 9 (Step 5): Negativfälle von MOTOR_ON/OFF.
+
+    motor=5 -> NACK 0x03 (BAD_MOTOR); LEN≠1 (LEN=0 und LEN=2) -> NACK 0x02 (BAD_LEN).
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+
+    cases = [
+        (CMD_MOTOR_ON, bytes([5]), bytes([NACK_BAD_MOTOR]), "MOTOR_ON motor=5"),
+        (CMD_MOTOR_OFF, bytes([5]), bytes([NACK_BAD_MOTOR]), "MOTOR_OFF motor=5"),
+        (CMD_MOTOR_ON, b"", bytes([NACK_BAD_LEN]), "MOTOR_ON LEN=0"),
+        (CMD_MOTOR_OFF, b"\x00\x00", bytes([NACK_BAD_LEN]), "MOTOR_OFF LEN=2"),
+    ]
+    for cmd, payload, want_reason, label in cases:
+        ser.reset_input_buffer()
+        ser.write(build_frame(cmd, seq, payload))
+        ser.flush()
+        ok &= expect_response(ser, seq, RESP_NACK, want_reason, label)
+        seq += 1
+    return ok, seq
+
+
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3+4) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2+3+4+5) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -369,7 +420,9 @@ def main() -> int:
     ok4, seq = test_load_motor_positive(ser, seq)  # inkl. QUERY-Verifikation (Step 4)
     ok5, seq = test_load_motor_negative(ser, seq)
     ok6b = test_query_bad_len(ser, seq)            # Step 4: LEN-Lüge -> NACK BAD_LEN
-    ok = ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
+    ok8, seq = test_motor_on_off_positive(ser, seq)  # Step 5: ON/OFF Motor 0..4 -> ACK
+    ok9, seq = test_motor_on_off_negative(ser, seq)  # Step 5: motor=5 / LEN≠1 -> NACK
+    ok = ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b and ok8 and ok9
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
