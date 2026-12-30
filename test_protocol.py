@@ -1,4 +1,4 @@
-"""Protokoll-Tests für Step 2 (ECHO final) und Step 3 (LOAD_MOTOR).
+"""Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR) und Step 4 (QUERY/STATUS).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
@@ -15,6 +15,9 @@ Tests:
           möglich (QUERY_IMPLEMENTED-Schalter unten).
   Test 5 (Step 3): LOAD_MOTOR negativ – motor=5 -> NACK 0x03; n_seg=9 -> NACK 0x06;
           LEN-Lüge (deklariert 2, Payload nur motor+dir) -> NACK 0x02.
+  Test 6 (Step 4): QUERY vor Load -> STATUS idle (state=1, alle n_seg=0).
+  Test 7 (Step 4): QUERY nach Load – n_seg/step_summe pro Motor exakt wie gesendet;
+          LEN-Lüge bei QUERY (LEN>0) -> NACK 0x02.
 
 SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
 sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
@@ -35,6 +38,7 @@ CMD_ECHO = 0x01
 CMD_LOAD_MOTOR = 0x02
 CMD_QUERY = 0x03
 CMD_UNKNOWN_TEST = 0x7F
+RESP_STATUS = 0x82
 RESP_ACK = 0x80
 RESP_NACK = 0x81
 NACK_UNKNOWN_CMD = 0x01
@@ -42,9 +46,25 @@ NACK_BAD_LEN = 0x02
 NACK_BAD_MOTOR = 0x03
 NACK_BAD_PARAM = 0x06
 
-# Ab Stufe 4 antwortet das Board auf QUERY (0x03). Dann auf True setzen,
-# damit Test 4 die geladenen Segmente über STATUS verifiziert.
-QUERY_IMPLEMENTED = False
+# Ab Stufe 4 antwortet das Board auf QUERY (0x03) mit STATUS (0x82, 42 Bytes).
+QUERY_IMPLEMENTED = True
+
+
+def parse_status(payload: bytes):
+    """Zerlegt STATUS (NOTES.md, fest 42 Bytes) in (state, homing, motors).
+
+    Format: [state u8][homing u8] + 5×(n_seg u8, step_summe u32 LE).
+    Liefert None, wenn die Länge nicht exakt 42 Bytes ist.
+    """
+    if len(payload) != 42:
+        return None
+    motors = []
+    for i in range(5):
+        off = 2 + 5 * i
+        n_seg = payload[off]
+        step_summe = int.from_bytes(payload[off + 1:off + 5], "little")
+        motors.append((n_seg, step_summe))
+    return payload[0], payload[1], motors
 
 
 def read_frame(ser: serial.Serial, timeout: float = 5.0):
@@ -215,20 +235,96 @@ def test_load_motor_positive(ser: serial.Serial, seq_start: int) -> tuple[bool, 
         ser.write(build_frame(CMD_QUERY, seq, b""))
         ser.flush()
         parsed = read_frame(ser)
-        if parsed is None or parsed[0] != CMD_QUERY:
+        if parsed is None or parsed[0] != RESP_STATUS:
             ok = False
-            print("[FAIL] QUERY nach LOAD_MOTOR: keine STATUS-Antwort")
+            print("[FAIL] QUERY nach LOAD_MOTOR: keine STATUS-Antwort (CMD 0x82)")
         else:
-            _, _, status = parsed
-            # STATUS (NOTES.md): [state u8][homing u8] + 5×(n_seg u8, step_summe u32 LE)
-            if len(status) == 42 and status[2] == 1 and \
-               int.from_bytes(status[3:7], "little") == sum(100 * (i + 1) for i in range(8)):
-                print("[OK]   QUERY: Motor 0 meldet n_seg=8 und korrekte step_summe")
-            else:
+            _, rseq, status = parsed
+            decoded = parse_status(status)
+            if decoded is None:
                 ok = False
-                print(f"[FAIL] QUERY: STATUS passt nicht ({status.hex() if status else 'leer'})")
+                print(f"[FAIL] QUERY: STATUS-Länge {len(status)} != 42")
+            else:
+                state, homing, motors = decoded
+                # Nach dem Loop hat Motor 0 die letzten 8 Segmente geladen
+                # (counts 100..800), Motoren 1..4 sind ungeladen.
+                problems = []
+                if rseq != seq:
+                    problems.append(f"SEQ {rseq} != gespiegelt {seq}")
+                if state != 1 or homing != 0:
+                    problems.append(f"state={state}, homing={homing} (idle erwartet 1/0)")
+                want = [(8, sum(100 * (i + 1) for i in range(8)))] + [(0, 0)] * 4
+                if motors != want:
+                    problems.append(f"Motoren {motors} != erwartet {want}")
+                if problems:
+                    ok = False
+                    print("[FAIL] QUERY: " + ", ".join(problems))
+                else:
+                    print("[OK]   QUERY: Motor 0 n_seg=8/step_summe korrekt, Motoren 1..4 leer")
         seq += 1
     return ok, seq
+
+
+def test_query_idle(ser: serial.Serial, seq: int) -> tuple[bool, int]:
+    """Test 6 (Step 4): QUERY vor dem ersten Load -> STATUS idle, alle n_seg=0.
+
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_QUERY, seq, b""))
+    ser.flush()
+
+    parsed = read_frame(ser)
+    if parsed is None:
+        print("[FAIL] QUERY idle: keine/ungültige Antwort")
+        return False, seq + 1
+    cmd, rseq, status = parsed
+    decoded = parse_status(status)
+    problems = []
+    if cmd != RESP_STATUS:
+        problems.append(f"CMD {cmd:#04x} != STATUS {RESP_STATUS:#04x}")
+    elif decoded is None:
+        problems.append(f"STATUS-Länge {len(status)} != 42")
+    else:
+        state, homing, motors = decoded
+        if (state, homing) != (1, 0):
+            problems.append(f"state={state}, homing={homing} (idle erwartet 1/0)")
+        if any(n_seg != 0 or step_summe != 0 for n_seg, step_summe in motors):
+            problems.append(f"Motoren nicht leer: {motors}")
+    if rseq != seq:
+        problems.append(f"SEQ {rseq} != gespiegelt {seq}")
+
+    if problems:
+        print("[FAIL] QUERY idle: " + ", ".join(problems))
+        return False, seq + 1
+    print(f"[OK]   QUERY idle: STATUS 42 Bytes, state=1, alle n_seg=0, SEQ {rseq} gespiegelt")
+    return True, seq + 1
+
+
+def test_query_bad_len(ser: serial.Serial, sent_seq: int) -> bool:
+    """Test 7 (Step 4): QUERY mit LEN-Lüge (LEN>0) -> NACK 0x02 (BAD_LEN)."""
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_QUERY, sent_seq, b"\x00"))
+    ser.flush()
+
+    parsed = read_frame(ser)
+    if parsed is None:
+        print("[FAIL] QUERY LEN-Lüge: keine/ungültige Antwort")
+        return False
+    cmd, rseq, payload = parsed
+    problems = []
+    if cmd != RESP_NACK:
+        problems.append(f"CMD {cmd:#04x} != NACK {RESP_NACK:#04x}")
+    if payload != bytes([NACK_BAD_LEN]):
+        problems.append(f"Grund {payload.hex()} != BAD_LEN {NACK_BAD_LEN:#04x}")
+    if rseq != sent_seq:
+        problems.append(f"SEQ {rseq} != gespiegelt {sent_seq}")
+
+    if problems:
+        print("[FAIL] QUERY LEN-Lüge: " + ", ".join(problems))
+        return False
+    print(f"[OK]   QUERY LEN-Lüge: NACK mit Grund {NACK_BAD_LEN:#04x}, SEQ {rseq} gespiegelt")
+    return True
 
 
 def test_load_motor_negative(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
@@ -256,7 +352,7 @@ def test_load_motor_negative(ser: serial.Serial, seq_start: int) -> tuple[bool, 
 
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2+3+4) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -269,9 +365,11 @@ def main() -> int:
     ok2, seq = test_oversize_len(ser, seq)
     ok3 = test_unknown_cmd(ser, seq)
     seq += 1  # test_unknown_cmd stempelt die Antwort mit sent_seq; Board zählt danach weiter
-    ok4, seq = test_load_motor_positive(ser, seq)
+    ok6a, seq = test_query_idle(ser, seq)          # Step 4: vor Load idle, alle n_seg=0
+    ok4, seq = test_load_motor_positive(ser, seq)  # inkl. QUERY-Verifikation (Step 4)
     ok5, seq = test_load_motor_negative(ser, seq)
-    ok = ok1 and ok2 and ok3 and ok4 and ok5
+    ok6b = test_query_bad_len(ser, seq)            # Step 4: LEN-Lüge -> NACK BAD_LEN
+    ok = ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
