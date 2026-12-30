@@ -12,8 +12,6 @@ volatile uint16_t rx_head = 0, rx_tail = 0;      // Head schreibt nur die ISR, T
 
 constexpr uint16_t MAX_PAYLOAD = 512;            // Schutz gegen kaputte LEN-Felder
 
-// TX-SEQ (Host-Seite): hochzählend pro Frame.
-uint8_t tx_seq = 0;
 // RX-SEQ: erwartetes SEQ des nächsten gültigen Frames.
 uint8_t rx_expected = 0;
 
@@ -53,7 +51,9 @@ uint16_t available()
     return (rx_head - rx_tail) & (RX_SIZE - 1);
 }
 
-bool send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len)
+// seq wird vom Aufrufer vorgegeben (SEQ-Spiegelung der Anfrage, NOTES.md).
+// connect.cpp zählt hier KEINE eigene TX-SEQ mehr.
+bool send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len, uint8_t seq)
 {
     if (len > MAX_PAYLOAD || !tx_ready()) return false;
 
@@ -61,7 +61,7 @@ bool send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len)
     uint8_t head[6] = {
         0xAA, 0x55,
         cmd,
-        tx_seq,
+        seq,
         (uint8_t)(len & 0xFF), (uint8_t)(len >> 8)
     };
 
@@ -78,8 +78,7 @@ bool send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len)
     for (uint16_t i = 0; i < len; i++) tx_buf[6 + i] = payload[i];
     tx_buf[6 + len] = crc;
 
-    tx_seq++;  // auch bei fehlgeschlagenem Senden nicht hochzählen wäre sauberer:
-    if (CDC_Transmit_FS(tx_buf, 6 + len + 1) != USBD_OK) { tx_seq--; return false; }
+    if (CDC_Transmit_FS(tx_buf, 6 + len + 1) != USBD_OK) return false;
     return true;
 }
 
@@ -92,7 +91,7 @@ static bool ring_get(uint8_t &b)
     return true;
 }
 
-uint16_t receive_frame(uint8_t *dst, uint16_t max)
+uint16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq)
 {
     uint8_t b;
     while (ring_get(b)) {
@@ -138,6 +137,7 @@ uint16_t receive_frame(uint8_t *dst, uint16_t max)
                 break;
             }
             rx_expected++;
+            seq = p_seq;                                   // SEQ des Frames für den Dispatcher
             return n;                                    // gültiger Frame: Payload zurückgeben
         }
         default: p_state = PState::SYNC1; break;

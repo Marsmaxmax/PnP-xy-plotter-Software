@@ -3,6 +3,10 @@
 // Frame (Host <-> Board):
 //   0xAA 0x55 | cmd u8 | seq u8 | len u16 LE | payload[len] | crc u8
 // CRC = crc8_atm über alles vor dem CRC-Byte (frame_crc.hpp).
+//
+// SEQ-Regel (NOTES.md): Antworten tragen dieselbe SEQ wie die Anfrage.
+// send_frame() stempelt NICHT mehr selbst – der Aufrufer (Dispatcher in app.cpp)
+// gibt die zu spiegelnde SEQ explizit an.
 #pragma once
 #include <cstdint>
 
@@ -12,13 +16,15 @@ void     init();                                       // einmal in app_init auf
 bool     tx_ready();                                     // true wenn TX nicht busy
 uint16_t available();                                      // Rohbytes im RX-Ringpuffer (ungeparst)
 
-// Baut Frame (Sync/CMD/SEQ/LEN/CRC intern), seq wird hochgezählt.
-// false wenn len > MAX_PAYLOAD oder TX busy.
-bool     send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len);
+// Baut Frame (Sync/CMD/LEN/CRC intern), seq wird vom Aufrufer vorgegeben
+// (SEQ-Spiegelung der Anfrage). false wenn len > MAX_PAYLOAD oder TX busy.
+bool     send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len, uint8_t seq);
 
 // Non-blocking: parst den RX-Ringpuffer, liefert bei gültigem Frame (CRC ok,
-// SEQ passend) die Payload-Bytes in dst. Rückgabe: Anzahl Payload-Bytes (0 = nichts).
-uint16_t receive_frame(uint8_t *dst, uint16_t max);
+// SEQ passend) die Payload-Bytes in dst. seq erhält das SEQ-Byte des geparsten
+// Frames (für die SEQ-Spiegelung der Antwort).
+// Rückgabe: Anzahl Payload-Bytes (0 = nichts bzw. Frame mit LEN=0 – siehe app.cpp).
+uint16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq);
 
 } // namespace connect
 
