@@ -33,6 +33,11 @@ bool movement_start(Move* move);
 // Busy-Regeln aus NOTES.md; wird ab Step 7 (START) ebenfalls genutzt.
 bool move_busy();
 
+// Step 4: Pointer auf den gerade laufenden Move (nullptr, wenn keiner läuft).
+// Wird vom QUERY/STATUS-Handler für das homing-Byte gelesen; Step 6 verdrahtet
+// das SET_HOMING-Flag final über Move::homing.
+Move* active_move();
+
 
 #ifdef __cplusplus
 extern "C" {

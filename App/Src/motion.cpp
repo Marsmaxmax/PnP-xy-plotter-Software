@@ -43,6 +43,11 @@ bool move_busy() {
     return current_move != nullptr;
 }
 
+// Step 4: Zugang für den QUERY/STATUS-Handler (app.cpp) zum laufenden Move.
+Move* active_move() {
+    return current_move;
+}
+
 bool movement_start(Move* move) {
     if (current_move != nullptr) return false;
 

@@ -82,6 +82,40 @@ static void handle_load_motor(const uint8_t* payload, uint16_t n, uint8_t seq) {
   connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
 }
 
+// Step 4: QUERY (0x03, LEN=0) -> STATUS (0x82), fest 42 Bytes.
+// Format (NOTES.md): [state u8][homing u8] + 5×(n_seg u8, step_summe u32 LE).
+//   state = MoveResult als u8 (0=Running, 1=Done/Idle, 2=Homed). last_result
+//     startet auf Done(1) -> "kein Move gelaufen" meldet 1; nach einem Move den
+//     letzten MoveResult (läuft gerade: Running).
+//   homing = Homing-Flag des LAUFENDEN Moves (Step 6 verdrahtet das final);
+//     ohne laufenden Move 0.
+//   n_seg = Anzahl nicht-nuller Einträge in Motor::seg[] bis nullptr;
+//     step_summe = Summe der count-Felder der geladenen Segmente.
+static void handle_query(uint16_t n, uint8_t seq) {
+  if (n != 0) { send_nack(seq, BAD_LEN); return; }  // QUERY hat leeres Payload
+
+  uint8_t status[42];
+  status[0] = static_cast<uint8_t>(last_result);
+  const Move* mv = active_move();
+  status[1] = (mv != nullptr && mv->homing) ? 1 : 0;
+
+  uint8_t off = 2;
+  for (uint8_t i = 0; i < 5; i++) {
+    Motor* m = motor_at(i);
+    uint32_t n_seg = 0, step_summe = 0;
+    while (n_seg < 8 && m->seg[n_seg] != nullptr) {   // Storage ist kompakt (Step 3)
+      step_summe += m->seg[n_seg]->count;
+      n_seg++;
+    }
+    status[off++] = static_cast<uint8_t>(n_seg);
+    status[off++] = static_cast<uint8_t>(step_summe & 0xFF);
+    status[off++] = static_cast<uint8_t>((step_summe >> 8) & 0xFF);
+    status[off++] = static_cast<uint8_t>((step_summe >> 16) & 0xFF);
+    status[off++] = static_cast<uint8_t>((step_summe >> 24) & 0xFF);
+  }
+  connect::send_frame(static_cast<uint8_t>(RESP_STATUS), status, sizeof(status), seq);
+}
+
 void app_init(void) {
   connect::init();
   stepper_init();
@@ -89,8 +123,9 @@ void app_init(void) {
 
 void app_loop(void) {
   // Designentscheidung Step 1: Bekannte, aber noch nicht implementierte Commands
-  // (0x02..0x08) werden vorerst IGNORIERT (keine Antwort), bis die folgenden
+  // (0x04..0x08) werden vorerst IGNORIERT (keine Antwort), bis die folgenden
   // Steps sie implementieren. Unbekannte Commands -> NACK(UNKNOWN_CMD).
+  // Implementiert: ECHO (Step 2), LOAD_MOTOR (Step 3), QUERY (Step 4).
   static uint8_t payload[512];
   uint8_t seq = 0, cmd = 0;
   const int16_t n = connect::receive_frame(payload, sizeof(payload), seq, cmd);
@@ -107,6 +142,10 @@ void app_loop(void) {
       break;
 
     case CMD_QUERY:
+      // Step 4: QUERY (LEN=0) -> STATUS; LEN>0 -> NACK BAD_LEN.
+      handle_query(static_cast<uint16_t>(n), seq);
+      break;
+
     case CMD_MOTOR_ON:
     case CMD_MOTOR_OFF:
     case CMD_SET_HOMING:
