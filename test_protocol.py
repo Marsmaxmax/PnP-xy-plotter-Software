@@ -1,12 +1,18 @@
-"""Protokoll-Tests für Step 1 (CMD-Dispatch-Gerüst).
+"""Protokoll-Tests für Step 2 (ECHO final).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
 
 Tests:
-  Test 1: ECHO-Roundtrip (Payload-Längen 1..512) – prüft SEQ-Spiegelung.
+  Test 1: ECHO-Roundtrip (Payload-Längen 0, 1, 2, 7, 64, 255, 512) – prüft SEQ-Spiegelung.
           Antwort muss CMD 0x01 mit gleichem Payload und gespiegelter SEQ sein.
-  Test 2: unbekannter CMD (0x7F) -> Antwort 0x81 (NACK) mit Grund 0x01 (UNKNOWN_CMD).
+  Test 2: LEN=513 -> Board antwortet GAR NICHT (stiller Verwurf + Resync).
+          Timeout gilt als Erfolg; danach wird dasselbe Frame (gleiche SEQ) erneut
+          gesendet und muss beantwortet werden (Resync funktioniert).
+  Test 3: unbekannter CMD (0x7F) -> Antwort 0x81 (NACK) mit Grund 0x01 (UNKNOWN_CMD).
+
+SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
+sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
 
 Voraussetzung: Board läuft mit aktueller Firmware, Port korrekt (argv[1] oder DEFAULT_PORT).
 """
@@ -41,11 +47,14 @@ def read_frame(ser: serial.Serial, timeout: float = 5.0):
     return parse_frame(bytes(buf))
 
 
-def test_echo_roundtrip(ser: serial.Serial) -> bool:
-    """Test 1: ECHO mit Payload-Längen 1..n, prüft Payload + SEQ-Spiegelung."""
+def test_echo_roundtrip(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 1: ECHO mit Payload-Längen 0/1/512 (+Zwischenwerte), prüft Payload + SEQ-Spiegelung.
+
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
     ok = True
-    seq = 0
-    for size in (1, 2, 7, 64, 255, 512):
+    seq = seq_start
+    for size in (0, 1, 2, 7, 64, 255, 512):
         payload = bytes((seq * 31 + i) & 0xFF for i in range(size))
         ser.reset_input_buffer()
         ser.write(build_frame(CMD_ECHO, seq, payload))
@@ -72,13 +81,50 @@ def test_echo_roundtrip(ser: serial.Serial) -> bool:
         else:
             print(f"[OK]   ECHO size={size}: SEQ {rseq} gespiegelt, Payload identisch")
         seq += 1
-    return ok
+    return ok, seq
 
 
-def test_unknown_cmd(ser: serial.Serial) -> bool:
-    """Test 2: unbekannter CMD 0x7F -> NACK (0x81) mit Grund 0x01, SEQ gespiegelt."""
+def test_oversize_len(ser: serial.Serial, seq: int) -> tuple[bool, int]:
+    """Test 2 (Step 2): LEN=513 -> stiller Verwurf im Parser, KEINE Antwort.
+
+    Timeout gilt als Erfolg. Danach wird dasselbe Frame (gleiche SEQ) erneut
+    gesendet und muss exakt geEchot werden -> belegt, dass der Parser nach dem
+    Überlängen-Verwurf wieder auf AA 55 resynchronisiert ist.
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    payload = bytes([0x33]) * 513  # kein 0xAA/0x55-Muster -> kein False-Sync beim Verwurf
     ser.reset_input_buffer()
-    sent_seq = 42
+    ser.write(build_frame(CMD_ECHO, seq, payload))
+    ser.flush()
+
+    parsed = read_frame(ser, timeout=2.0)
+    if parsed is not None:
+        print("[FAIL] LEN=513: Board hat trotzdem geantwortet (LEN-Cap greift nicht)")
+        return False, seq
+    print(f"[OK]   LEN=513: keine Antwort (Timeout wie erwartet, stiller Verwurf)")
+
+    # Resync-Check: identisches kurzes Frame mit derselben SEQ senden.
+    retry_payload = b"resync-check"
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_ECHO, seq, retry_payload))
+    ser.flush()
+
+    parsed = read_frame(ser)
+    if parsed is None:
+        print("[FAIL] Resync: Board antwortet nach Überlängen-Verwurf nicht mehr")
+        return False, seq + 1
+
+    cmd, rseq, rpayload = parsed
+    if cmd != CMD_ECHO or rseq != seq or rpayload != retry_payload:
+        print(f"[FAIL] Resync: falsche Antwort (CMD {cmd:#04x}, SEQ {rseq}, len {len(rpayload)})")
+        return False, seq + 1
+    print(f"[OK]   Resync: Frame danach wieder synchron (SEQ {rseq} gespiegelt)")
+    return True, seq + 1
+
+
+def test_unknown_cmd(ser: serial.Serial, sent_seq: int) -> bool:
+    """Test 3: unbekannter CMD 0x7F -> NACK (0x81) mit Grund 0x01, SEQ gespiegelt."""
+    ser.reset_input_buffer()
     ser.write(build_frame(CMD_UNKNOWN_TEST, sent_seq, b""))
     ser.flush()
 
@@ -113,7 +159,11 @@ def main() -> int:
         return 2
 
     time.sleep(2)  # Board-Reset/Enumeration abwarten
-    ok = test_echo_roundtrip(ser) and test_unknown_cmd(ser)
+    # SEQ-Werte müssen sequenziell sein (Board erwartet aufsteigende SEQ ab 0).
+    ok1, seq = test_echo_roundtrip(ser, 0)
+    ok2, seq = test_oversize_len(ser, seq)
+    ok3 = test_unknown_cmd(ser, seq)
+    ok = ok1 and ok2 and ok3
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
