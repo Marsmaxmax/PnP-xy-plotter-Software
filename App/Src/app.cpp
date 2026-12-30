@@ -2,6 +2,7 @@
 #include "connect.hpp"
 #include "motion.h"   // Motor, Segment, move_busy() (Step 3)
 #include "steppers.hpp"
+#include "tmc2209.hpp" // TMC2209::enable()/disable() für MOTOR_ON/OFF (Step 5)
 
 // ---------------------------------------------------------------------------
 // Protokoll (siehe NOTES.md):
@@ -82,6 +83,24 @@ static void handle_load_motor(const uint8_t* payload, uint16_t n, uint8_t seq) {
   connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
 }
 
+// Step 5: MOTOR_ON (0x04) / MOTOR_OFF (0x05). Payload = motor u8 (exakt 1 Byte).
+// ON -> TMC2209::enable() (EN-Pin LOW, active low); OFF -> disable() (HIGH).
+// Prüf-Reihenfolge wie Step 3: BUSY -> LEN != 1 (BAD_LEN) -> motor>4 (BAD_MOTOR).
+// Hinweis (Step-5-Spec): MOTOR_OFF stoppt einen laufenden Move NICHT (TIM2/toggleStep
+// laufen weiter); die Busy-Ablehnung kommt ausschließlich aus der Spec-Busy-Regel.
+static void handle_motor_on_off(const uint8_t* payload, uint16_t n, uint8_t seq, bool on) {
+  if (move_busy()) { send_nack(seq, BUSY); return; }
+  if (n != 1) { send_nack(seq, BAD_LEN); return; }   // Payload muss exakt 1 Byte sein
+
+  const uint8_t motor_idx = payload[0];
+  if (motor_idx > 4) { send_nack(seq, BAD_MOTOR); return; }
+
+  TMC2209* drv = motor_at(motor_idx)->driver;
+  if (on) drv->enable(); else drv->disable();
+
+  connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
+}
+
 // Step 4: QUERY (0x03, LEN=0) -> STATUS (0x82), fest 42 Bytes.
 // Format (NOTES.md): [state u8][homing u8] + 5×(n_seg u8, step_summe u32 LE).
 //   state = MoveResult als u8 (0=Running, 1=Done/Idle, 2=Homed). last_result
@@ -125,7 +144,8 @@ void app_loop(void) {
   // Designentscheidung Step 1: Bekannte, aber noch nicht implementierte Commands
   // (0x04..0x08) werden vorerst IGNORIERT (keine Antwort), bis die folgenden
   // Steps sie implementieren. Unbekannte Commands -> NACK(UNKNOWN_CMD).
-  // Implementiert: ECHO (Step 2), LOAD_MOTOR (Step 3), QUERY (Step 4).
+  // Implementiert: ECHO (Step 2), LOAD_MOTOR (Step 3), QUERY (Step 4),
+  // MOTOR_ON/OFF (Step 5).
   static uint8_t payload[512];
   uint8_t seq = 0, cmd = 0;
   const int16_t n = connect::receive_frame(payload, sizeof(payload), seq, cmd);
@@ -147,7 +167,13 @@ void app_loop(void) {
       break;
 
     case CMD_MOTOR_ON:
+      handle_motor_on_off(payload, static_cast<uint16_t>(n), seq, true);
+      break;
+
     case CMD_MOTOR_OFF:
+      handle_motor_on_off(payload, static_cast<uint16_t>(n), seq, false);
+      break;
+
     case CMD_SET_HOMING:
     case CMD_START:
     case CMD_STOP:
