@@ -12,9 +12,6 @@ volatile uint16_t rx_head = 0, rx_tail = 0;      // Head schreibt nur die ISR, T
 
 constexpr uint16_t MAX_PAYLOAD = 512;            // Schutz gegen kaputte LEN-Felder
 
-// RX-SEQ: erwartetes SEQ des nächsten gültigen Frames.
-uint8_t rx_expected = 0;
-
 // Minimaler Frame-Parser über den Roh-Ringpuffer.
 enum class PState : uint8_t { SYNC1, SYNC2, CMD, SEQ, LEN_L, LEN_H, PAYLOAD, u8_CRC };
 PState   p_state = PState::SYNC1;
@@ -91,7 +88,8 @@ static bool ring_get(uint8_t &b)
     return true;
 }
 
-int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd)
+int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd)
+
 {
     uint8_t b;
     while (ring_get(b)) {
@@ -132,19 +130,16 @@ int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd)
             for (uint16_t i = 0; i < n; i++) crc_src[6 + i] = dst[i];
             if (crc8_atm(crc_src, 6 + n) != b) break;   // CRC falsch -> Frame verwerfen
 
-            if (p_seq != rx_expected) {                 // SEQ-Mismatch -> Resync annehmen
-                rx_expected = (uint8_t)(p_seq + 1);
-                break;
-            }
-            rx_expected++;
             seq = p_seq;                                   // SEQ des Frames für den Dispatcher
             cmd = p_cmd;                                     // CMD-Byte des Headers (Dispatch in app.cpp)
-            return (int16_t)n;                               // gültiger Frame: Payload zurückgeben (0 möglich bei LEN=0)
+            return (int16_t)n;                               // gültiger Frame: Payload zurückgeben (0 möglich bei LEN=0)
+
         }
         default: p_state = PState::SYNC1; break;
         }
     }
-    return -1;                                               // kein vollständiger gültiger Frame
+    return -1;                                               // kein vollständiger gültiger Frame
+
 }
 
 } // namespace connect
