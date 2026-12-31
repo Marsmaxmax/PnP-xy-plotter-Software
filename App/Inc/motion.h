@@ -34,9 +34,16 @@ bool movement_start(Move* move);
 bool move_busy();
 
 // Step 4: Pointer auf den gerade laufenden Move (nullptr, wenn keiner läuft).
-// Wird vom QUERY/STATUS-Handler für das homing-Byte gelesen; Step 6 verdrahtet
-// das SET_HOMING-Flag final über Move::homing.
+// Wird vom QUERY/STATUS-Handler gelesen.
 Move* active_move();
+
+// Step 6: Persistierendes Homing-Flag (SET_HOMING, CMD 0x06). Lebt global in
+// motion.cpp (volatile), weil es ein Move-Objekt nur ab START gibt. Überlebt
+// DONE/STOP (Löschen bei DONE/STOP gilt laut NOTES.md nur für Segmente).
+// movement_start() kopiert es beim Start in Move::homing; der Move-IRQ endet
+// dann bei driver->getDiag() mit MoveResult::Homed.
+void set_homing_enabled(bool on);
+bool homing_enabled();
 
 
 #ifdef __cplusplus

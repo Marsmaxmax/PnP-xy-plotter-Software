@@ -48,8 +48,20 @@ Move* active_move() {
     return current_move;
 }
 
+// Step 6: Persistierendes Homing-Flag (SET_HOMING, CMD 0x06). Designentscheidung:
+// global + volatile in motion.cpp, weil ein Move-Objekt erst bei START existiert
+// und das Flag laut Akzeptanz DONE/STOP überdauert. movement_start() kopiert es
+// in Move::homing; der IRQ wertet move->homing && getDiag() aus.
+volatile bool g_homing_enabled = false;
+
+void set_homing_enabled(bool on) { g_homing_enabled = on; }
+bool homing_enabled() { return g_homing_enabled; }
+
 bool movement_start(Move* move) {
     if (current_move != nullptr) return false;
+
+    // Step 6: globales Homing-Flag in den laufenden Move übernehmen.
+    move->homing = homing_enabled();
 
     active_motors = 0;
 

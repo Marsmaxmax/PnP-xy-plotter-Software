@@ -106,8 +106,8 @@ static void handle_motor_on_off(const uint8_t* payload, uint16_t n, uint8_t seq,
 //   state = MoveResult als u8 (0=Running, 1=Done/Idle, 2=Homed). last_result
 //     startet auf Done(1) -> "kein Move gelaufen" meldet 1; nach einem Move den
 //     letzten MoveResult (läuft gerade: Running).
-//   homing = Homing-Flag des LAUFENDEN Moves (Step 6 verdrahtet das final);
-//     ohne laufenden Move 0.
+//   homing = persistierendes Homing-Flag (Step 6, motion.cpp). Es ist global,
+//     nicht an einen laufenden Move gebunden, und überlebt DONE/STOP.
 //   n_seg = Anzahl nicht-nuller Einträge in Motor::seg[] bis nullptr;
 //     step_summe = Summe der count-Felder der geladenen Segmente.
 static void handle_query(uint16_t n, uint8_t seq) {
@@ -115,8 +115,8 @@ static void handle_query(uint16_t n, uint8_t seq) {
 
   uint8_t status[42];
   status[0] = static_cast<uint8_t>(last_result);
-  const Move* mv = active_move();
-  status[1] = (mv != nullptr && mv->homing) ? 1 : 0;
+  // Step 6: persistentes Homing-Flag (SET_HOMING), unabhängig vom laufenden Move.
+  status[1] = homing_enabled() ? 1 : 0;
 
   uint8_t off = 2;
   for (uint8_t i = 0; i < 5; i++) {
@@ -135,6 +135,23 @@ static void handle_query(uint16_t n, uint8_t seq) {
   connect::send_frame(static_cast<uint8_t>(RESP_STATUS), status, sizeof(status), seq);
 }
 
+// Step 6: SET_HOMING (0x06). Payload = 1 Byte (0x01 an / 0x00 aus).
+// Prüf-Reihenfolge wie Step 3/5: BUSY -> LEN != 1 (BAD_LEN) -> Wert nicht 0/1
+// (BAD_PARAM). Busy während Move → NACK 0x04 (Spec; ein Flag-Wechsel mitten im
+// Move wäre sonst wirkungslos/race, weil movement_start() das Flag kopiert).
+// Das Flag ist persistent (motion.cpp) und wird von movement_start() in den
+// laufenden Move übernommen; der IRQ endet dann bei getDiag() mit Homed.
+static void handle_set_homing(const uint8_t* payload, uint16_t n, uint8_t seq) {
+  if (move_busy()) { send_nack(seq, BUSY); return; }
+  if (n != 1) { send_nack(seq, BAD_LEN); return; }   // Payload muss exakt 1 Byte sein
+
+  const uint8_t value = payload[0];
+  if (value != 0 && value != 1) { send_nack(seq, BAD_PARAM); return; }
+
+  set_homing_enabled(value != 0);
+  connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
+}
+
 void app_init(void) {
   connect::init();
   stepper_init();
@@ -145,7 +162,7 @@ void app_loop(void) {
   // (0x04..0x08) werden vorerst IGNORIERT (keine Antwort), bis die folgenden
   // Steps sie implementieren. Unbekannte Commands -> NACK(UNKNOWN_CMD).
   // Implementiert: ECHO (Step 2), LOAD_MOTOR (Step 3), QUERY (Step 4),
-  // MOTOR_ON/OFF (Step 5).
+  // MOTOR_ON/OFF (Step 5), SET_HOMING (Step 6). Offen: START, STOP.
   static uint8_t payload[512];
   uint8_t seq = 0, cmd = 0;
   const int16_t n = connect::receive_frame(payload, sizeof(payload), seq, cmd);
@@ -175,6 +192,10 @@ void app_loop(void) {
       break;
 
     case CMD_SET_HOMING:
+      // Step 6: SET_HOMING (LEN=1, Wert 0/1) -> persistentes Homing-Flag.
+      handle_set_homing(payload, static_cast<uint16_t>(n), seq);
+      break;
+
     case CMD_START:
     case CMD_STOP:
       // TODO(Step 2+): implementieren. Vorerst bewusst keine Antwort (ignoriert),
