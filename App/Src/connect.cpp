@@ -98,7 +98,13 @@ int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd)
             if (b == 0xAA) p_state = PState::SYNC2;
             break;
         case PState::SYNC2:
-            p_state = (b == 0x55) ? PState::CMD : PState::SYNC1; // 0xAA 0xAA -> neu starten
+            // Step 10 Härtung: Bei erneutem 0xAA in SYNC2-ZUSTAND BLEIBEN (dieses
+            // 0xAA könnte Sync-Byte 1 eines neuen Frames sein; SYNC2 heißt
+            // "warte auf 0x55"). Der alte Wechsel nach SYNC1 hat das folgende
+            // 0x55 verschluckt -> vorangestelltes 0xAA zerstörte den Frame.
+            if (b == 0x55)      p_state = PState::CMD;
+            else if (b == 0xAA) p_state = PState::SYNC2; // 0xAA 0xAA...: Sync-Jagd
+            else                p_state = PState::SYNC1;
             break;
         case PState::CMD:  p_cmd = b;     p_state = PState::SEQ;  break;
         case PState::SEQ:  p_seq = b;     p_state = PState::LEN_L; break;
@@ -122,11 +128,16 @@ int16_t receive_frame(uint8_t *dst, uint16_t max, uint8_t &seq, uint8_t &cmd)
             break;
         case PState::u8_CRC: {
             p_state = PState::SYNC1;               // Zustand zurücksetzen, egal ob Frame gut ist
+            // Step 10 Härtung (LEN-Lüge): deklariertes LEN > Caller-Puffer ->
+            // Frame VERWERFEN statt kürzen. Ohne diesen Guard würde der CRC
+            // über min(p_got,max) gerechnet; ein passend gebastelter zu langer
+            // Frame könnte durchrutschen (Truncated-CRC-Akzeptanz).
+            if (p_got > max) break;
             uint8_t crc_src[6 + MAX_PAYLOAD];
             crc_src[0] = 0xAA; crc_src[1] = 0x55;
             crc_src[2] = p_cmd; crc_src[3] = p_seq;
             crc_src[4] = (uint8_t)(p_len & 0xFF); crc_src[5] = (uint8_t)(p_len >> 8);
-            uint16_t n = (p_got < max) ? p_got : max;
+            uint16_t n = p_got;
             for (uint16_t i = 0; i < n; i++) crc_src[6 + i] = dst[i];
             if (crc8_atm(crc_src, 6 + n) != b) break;   // CRC falsch -> Frame verwerfen
 
