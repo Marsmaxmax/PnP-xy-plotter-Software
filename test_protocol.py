@@ -1,5 +1,5 @@
 """Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR), Step 4 (QUERY/STATUS),
-Step 5 (MOTOR_ON/MOTOR_OFF) und Step 6 (SET_HOMING).
+Step 5 (MOTOR_ON/MOTOR_OFF), Step 6 (SET_HOMING) und Step 8 (START/DONE).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
@@ -32,6 +32,12 @@ Tests:
           MOTOR_ON, MOTOR_OFF, SET_HOMING -> alle NACK 0x04 (BUSY, gespiegelte
           SEQ); ECHO + QUERY gehen durch. Voraussetzung: START implementiert
           (Stufe 8) – ohne Antwort auf START wird der Test übersprungen [INFO].
+  Test 13 (Step 8): START-Dauerlauf: leerer Zustand (LOAD_MOTOR n_seg=0) ->
+          START ohne geladenen Move = NACK 0x05; kurzer Move laden + START ->
+          genau EIN DONE (0x83, leeres Payload, SEQ==START-SEQ) innerhalb
+          plausibler Zeit; danach kein zweites DONE.
+  Test 14 (Step 8): Mehrfach START->DONE: jeden Durchlauf frisch laden
+          (DONE löscht die Segmente), jeder DONE trägt die eigene START-SEQ.
 
 SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
 sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
@@ -484,6 +490,143 @@ BUSY_MOVE_COUNT = 20_000
 BUSY_DONE_TIMEOUT = 15.0   # s: Wartezeit auf Move-Ende/DONE in Phase C von Test 12
 
 
+# Step 8 / Test 13+14: Länge des "kurzen Moves". Ein Segment mit count Steps,
+# delta=-1 beschleunigt bis MIN_STEP_TIME (motion.cpp: 44 Ticks -> max. 22600
+# Steps/s). 1000 Steps dauern damit grob 0.05 s – DONE muss deutlich schneller
+# kommen als der Timeout.
+SHORT_MOVE_COUNT = 1_000
+SHORT_DONE_TIMEOUT = 10.0      # s: Wartezeit auf DONE nach START (großzügig)
+NO_EXTRA_FRAME_WAIT = 0.7     # s: "genau ein DONE"-Prüfung (kein zweites DONE)
+
+
+def test_start_done(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 13 (Step 8): START ohne Move -> NACK 0x05; kurzer Move + START -> genau ein DONE.
+
+    Phasen:
+      a) Deterministisch leeren Zustand erzwingen: LOAD_MOTOR Motor 0 mit n_seg=0
+         löscht alle seg-Pointer dieses Motors (Motoren 1..4 sind nie geladen).
+      b) START -> NACK 0x05 (NO_MOVE), SEQ gespiegelt.
+      c) Kurzen Move laden -> ACK.
+      d) START -> genau EIN DONE (0x83, leeres Payload, SEQ==START-SEQ),
+         innerhalb plausibler Zeit; danach kurz lauschen: kein zweites DONE.
+
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+
+    # a) Zustand leeren (n_seg=0 ist laut Step 3 erlaubt und löscht die Segmente).
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_LOAD_MOTOR, seq, bytes([0, 0, 0])))
+    ser.flush()
+    if not expect_response(ser, seq, RESP_ACK, b"", "START-Test: LOAD_MOTOR n_seg=0 (leeren)"):
+        return False, seq
+    seq += 1
+
+    # b) START ohne geladenen Move -> NACK NO_MOVE.
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_START, seq, b""))
+    ser.flush()
+    ok &= expect_response(ser, seq, RESP_NACK, bytes([NACK_NO_MOVE]),
+                          "START ohne geladenen Move -> NACK 0x05")
+    seq += 1
+
+    # c) Kurzen Move laden.
+    load_payload = bytes([0, 0, 1]) + segment_wire(SHORT_MOVE_COUNT, -1)
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_LOAD_MOTOR, seq, load_payload))
+    ser.flush()
+    if not expect_response(ser, seq, RESP_ACK, b"", "START-Test: kurzer Move laden"):
+        return False, seq
+    seq += 1
+
+    # d) START -> genau ein DONE mit gespiegelter SEQ.
+    ser.reset_input_buffer()
+    start_time = time.time()
+    ser.write(build_frame(CMD_START, seq, b""))
+    ser.flush()
+    # ack start
+    ack = read_frame(ser,timeout=5)
+    if ack is None:
+        print("[FAIL] START -> DONE: Keine antwort auf Start ")
+    cmd, rseq, payload = ack
+    if cmd != RESP_ACK:
+        print("[FAIL] START -> DONE: Kein Ack")
+    ser.flush()
+    parsed = read_frame(ser, timeout=SHORT_DONE_TIMEOUT)
+    if parsed is None:
+        print("[FAIL] START -> DONE: keine DONE-Antwort innerhalb "
+              f"{SHORT_DONE_TIMEOUT}s")
+        return False, seq
+    elapsed = time.time() - start_time
+    cmd, rseq, payload = parsed
+    problems = []
+    if cmd != RESP_DONE:
+        problems.append(f"CMD {cmd:#04x} != DONE {RESP_DONE:#04x}")
+    if payload != b"":
+        problems.append(f"Payload {payload.hex()} != leer")
+    if rseq != seq:
+        problems.append(f"SEQ {rseq} != START-SEQ {seq}")
+    if problems:
+        print("[FAIL] START -> DONE: " + ", ".join(problems))
+        ok = False
+    else:
+        print(f"[OK]   START -> DONE: DONE nach {elapsed:.3f}s, SEQ {rseq} gespiegelt")
+
+    # "Genau ein DONE": innerhalb eines kurzen Fensters darf kein weiteres
+    # DONE-Frames eintreffen (Doppel-DONE durch Level-Flag wäre der Fehlerfall).
+    extra = read_frame(ser, timeout=NO_EXTRA_FRAME_WAIT)
+    if extra is not None and extra[0] == RESP_DONE:
+        print("[FAIL] START -> DONE: zweites DONE empfangen (Level-Flag-Flanke?)")
+        ok = False
+    else:
+        print("[OK]   genau ein DONE (kein Folge-Frame als DONE)")
+    return ok, seq
+
+
+def test_start_done_repeated(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 14 (Step 8): Mehrfach START->DONE – jeder DONE trägt die eigene START-SEQ.
+
+    Da DONE alle geladenen Segmente löscht (NOTES.md), wird der Move vor jedem
+    START frisch geladen. Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+    for cycle in range(3):
+        load_payload = bytes([0, 0, 1]) + segment_wire(SHORT_MOVE_COUNT, -1)
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_LOAD_MOTOR, seq, load_payload))
+        ser.flush()
+        if not expect_response(ser, seq, RESP_ACK, b"", f"Wiederholung {cycle}: Move laden"):
+            return False, seq
+        seq += 1
+
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_START, seq, b""))
+        ser.flush()
+        # ack start
+        ack = read_frame(ser,timeout=5)
+        if ack is None:
+            print("[FAIL] START -> DONE: Keine antwort auf Start ")
+        cmd, rseq, payload = ack
+        if cmd != RESP_ACK:
+            print("[FAIL] START -> DONE: Kein Ack")
+        ser.flush()
+        parsed = read_frame(ser, timeout=SHORT_DONE_TIMEOUT)
+        if parsed is None:
+            print(f"[FAIL] Wiederholung {cycle}: kein DONE nach START")
+            return False, seq
+        cmd, rseq, payload = parsed
+        if cmd != RESP_DONE or rseq != seq or payload != b"":
+            print(f"[FAIL] Wiederholung {cycle}: CMD {cmd:#04x}, SEQ {rseq} "
+                  f"(erwartet DONE/SEQ {seq}), len {len(payload)}")
+            ok = False
+        else:
+            print(f"[OK]   Wiederholung {cycle}: DONE mit eigener START-SEQ {rseq}")
+        seq += 1
+    return ok, seq
+
+
 def test_busy_guard(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
     """Test 12 (Step 7): Busy-Guard während eines laufenden Moves.
 
@@ -601,7 +744,7 @@ def test_busy_guard(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
 
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3+4+5+6+7) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2+3+4+5+6+7+8) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -623,8 +766,10 @@ def main() -> int:
     ok10, seq = test_set_homing_persist(ser, seq)    # Step 6: SET_HOMING an/aus sichtbar
     ok11, seq = test_set_homing_negative(ser, seq)   # Step 6: Wert=2 / LEN≠1 -> NACK
     ok12, seq = test_busy_guard(ser, seq)            # Step 7: Busy-Guard während Move
+    ok13, seq = test_start_done(ser, seq)            # Step 8: START->DONE + NO_MOVE
+    ok14, seq = test_start_done_repeated(ser, seq)   # Step 8: Mehrfach START->DONE
     ok = (ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
-          and ok8 and ok9 and ok10 and ok11 and ok12)
+          and ok8 and ok9 and ok10 and ok11 and ok12 and ok13 and ok14)
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
