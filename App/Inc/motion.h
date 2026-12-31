@@ -43,6 +43,14 @@ uint32_t move_generation();
 // Wird vom QUERY/STATUS-Handler gelesen.
 Move* active_move();
 
+// Step 9: STOP (CMD 0x08). Die Mainloop setzt damit nur ein volatile Flag;
+// der TIM2-IRQ konsumiert es beim Eintritt und beendet den Move über end_move()
+// (MoveResult::Done, Generation++ -> Flanke für die Mainloop). So gibt es keine
+// parallelen timer_stop()/Zeiger-Cleanup-Aufrufe aus beiden Kontexten.
+// request_stop() setzt das Flag NUR wenn ein Move läuft (kein Stale-Flag, das
+// den nächsten Move sofort abbrechen würde).
+void request_stop();
+
 // Step 6: Persistierendes Homing-Flag (SET_HOMING, CMD 0x06). Lebt global in
 // motion.cpp (volatile), weil es ein Move-Objekt nur ab START gibt. Überlebt
 // DONE/STOP (Löschen bei DONE/STOP gilt laut NOTES.md nur für Segmente).

@@ -222,6 +222,45 @@ static void check_move_done() {
   clear_all_segments();   // NOTES.md: nach DONE sind alle geladenen Segmente weg
 }
 
+// Step 9: STOP (0x08, LEN=0) – laufenden Move sofort abbrechen und ALLE
+// geladenen Segmente löschen; danach QUERY = n_seg 0 überall.
+// Race-Muster (Step-9-Spec, erste Variante): Die Mainloop setzt nur das
+// volatile Stop-Flag (request_stop(), motion.cpp); der TIM2-IRQ bemerkt das
+// beim Eintritt, macht end_move(Done) und zählt move_generation hoch. Die
+// Mainloop räumt die Segmente erst auf dieser Flanke ab – current_move ist
+// dann schon nullptr, kein paralleler timer_stop()/Zeiger-Zugriff aus beiden
+// Kontexten (kein doppeltes end_move, kein active_motors-Underwrite).
+// DONE nach STOP: wird bewusst NICHT gesendet (Host hat explizit gestoppt;
+// Annahme aus Step-9-Spec – NOTES sagt DONE nur für natürliches Ende/Homed).
+static bool     g_stop_cleanup_pending = false;  // warte auf Move-Ende-Flanke
+static uint32_t g_stop_gen_snapshot = 0;         // move_generation bei STOP
+
+// Läuft jede app_loop-Iteration: löscht die Segmente, sobald der gestoppte
+// Move beendet ist (Generation-Flanke) oder schon von selbst endede
+// (current_move==nullptr, z.B. natürliches Ende zwischen Busy-Check und Flag).
+static void check_stop_cleanup() {
+  if (!g_stop_cleanup_pending) return;
+  if (move_generation() == g_stop_gen_snapshot && move_busy()) return; // Move läuft noch
+  g_stop_cleanup_pending = false;
+  clear_all_segments();   // sicher: current_move ist nullptr, TIM2 steht
+}
+
+static void handle_stop(uint16_t n, uint8_t seq) {
+  if (n != 0) { send_nack(seq, BAD_LEN); return; }   // STOP hat leeres Payload
+
+  // STOP geht IMMER (kein Busy-Guard): ohne laufenden Move nur Segmente
+  // leeren + ACK; mit laufendem Move Flag setzen und auf der Flanke aufräumen.
+  if (move_busy()) {
+    g_done_pending = false;             // kein DONE nach STOP (Spec-Annahme)
+    g_stop_cleanup_pending = true;
+    g_stop_gen_snapshot = move_generation();
+    request_stop();                     // motion.cpp: IRQ beendet den Move
+  } else {
+    clear_all_segments();                // kein Move -> sofort sicher
+  }
+  connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
+}
+
 void app_init(void) {
   connect::init();
   stepper_init();
@@ -229,9 +268,10 @@ void app_init(void) {
 
 void app_loop(void) {
   // Implementiert: ECHO (Step 2), LOAD_MOTOR (Step 3), QUERY (Step 4),
-  // MOTOR_ON/OFF (Step 5), SET_HOMING (Step 6), START (Step 8).
-  // Offen: STOP (0x08). Unbekannte Commands -> NACK(UNKNOWN_CMD).
-  check_move_done();   // Step 8: DONE-Flanke auch ohne eingehenden Frame prüfen
+  // MOTOR_ON/OFF (Step 5), SET_HOMING (Step 6), START (Step 8), STOP (Step 9).
+  // Unbekannte Commands -> NACK(UNKNOWN_CMD).
+  check_move_done();    // Step 8: DONE-Flanke auch ohne eingehenden Frame prüfen
+  check_stop_cleanup(); // Step 9: Segmente löschen, sobald der gestoppte Move endede
   static uint8_t payload[512];
   uint8_t seq = 0, cmd = 0;
   const int16_t n = connect::receive_frame(payload, sizeof(payload), seq, cmd);
@@ -271,8 +311,8 @@ void app_loop(void) {
       break;
 
     case CMD_STOP:
-      // TODO(späterer Step): STOP ignorieren, bis er implementiert wird
-      // (keine Antwort, damit der Host keinen falschen NACK-Grund sieht).
+      // Step 9: laufenden Move abbrechen + alle Segmente löschen; ACK immer.
+      handle_stop(static_cast<uint16_t>(n), seq);
       break;
 
     default:

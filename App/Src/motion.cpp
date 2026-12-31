@@ -27,10 +27,25 @@ volatile uint32_t g_move_generation = 0;
 
 uint32_t move_generation() { return g_move_generation; }
 
+// Step 9: STOP-Anforderungs-Flag. Die Mainloop setzt es nur (request_stop());
+// der TIM2-IRQ konsumiert es beim Eintritt in motion_irq und beendet den Move
+// über end_move(). Damit gibt es genau EINEN Kontext, der current_move/timer_stop()
+// beim Move-Ende aufruft (kein doppeltes end_move, kein Underwrite von
+// active_motors).
+volatile bool g_stop_requested = false;
+
+void request_stop() {
+    // Nur setzen, wenn wirklich ein Move läuft: sonst bliebe das Flag stale und
+    // würde den NÄCHSTEN Move sofort abbrechen (erster IRQ nach movement_start).
+    if (current_move != nullptr) g_stop_requested = true;
+}
+
 static void end_move(MoveResult r) {
     timer_stop();
     last_result  = r;
     current_move = nullptr;
+    g_stop_requested = false; // Step 9: Stale-Flag-Schutz (natürliches Ende
+// nach STOP-Wunsch -> Flag darf den nächsten Move nicht killen)
     g_move_generation++;   // Step 8: Flanke für die DONE-Detektion (zuletzt,
 // damit last_result schon aktuell ist, wenn die Mainloop die Flanke sieht)
 }
@@ -103,6 +118,10 @@ bool movement_start(Move* move) {
 }
 
 extern "C" void motion_irq() {
+    // Step 9: STOP-Anforderung der Mainloop? Move sofort beenden (Done).
+    // end_move stoppt TIM2, setzt current_move=nullptr und zählt die
+    // Generation hoch -> die Mainloop räumt die Segmente auf der Flanke ab.
+    if (g_stop_requested) { g_stop_requested = false; end_move(MoveResult::Done); return; }
     Move* move = current_move;
     if(move==nullptr) {timer_stop(); return;}
     uint32_t now = TIM2->CNT;
