@@ -1,5 +1,6 @@
 """Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR), Step 4 (QUERY/STATUS),
-Step 5 (MOTOR_ON/MOTOR_OFF), Step 6 (SET_HOMING), Step 8 (START/DONE) und Step 9 (STOP).
+Step 5 (MOTOR_ON/MOTOR_OFF), Step 6 (SET_HOMING), Step 8 (START/DONE), Step 9 (STOP)
+und Step 10 (Negativ-Suite: Parser-/Protokoll-Härtung).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
@@ -42,11 +43,31 @@ Tests:
           LEN≠0 -> NACK 0x02; langer Move + STOP mitten im Move -> ACK, danach
           QUERY: alle n_seg=0, KEIN DONE; erneuter START läuft wieder (TIM2-Ruhe).
 
-SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
-sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
+Negativ-Suite (Step 10 – Parser-/Protokoll-Härtung):
+  Test 16: Kaputtes CRC (CRC-Byte geflippt) -> Board antwortet NICHT;
+          danach wird ein gültiges Frame beantwortet (Resync ok).
+  Test 17: Zerstückelte Frames: Bytes einzeln mit random sleep(10..100ms)
+          -> korrekt reassembliert (ECHO identisch).
+  Test 18: LEN-Lüge: deklariert mehr als gesendet / weniger als gesendet ->
+          Board antwortet auf den lügnenden Frame NICHT; danach Resync über
+          wiederholtes Gültig-Frame (Parser frisst die ersten Bytes, bis er
+          wieder auf AA 55 synct – deterministisch bei fixem Bytestream).
+  Test 19: SYNC-Störung: 0xAA vor jedes echte Frame gehängt -> Board findet
+          trotzdem jeden Frame (verifiziert den Step-10-Fix in connect.cpp:
+          0xAA 0xAA bleibt in "warte auf 0x55" statt das folgende 0x55 zu
+          verschlucken).
+  Test 20: SEQ-Drift gemäss decideder Semantik (NOTES.md Step 10): Das Board
+          akzeptiert JEDE Frame mit korrektem CRC, unabhängig von der SEQ;
+          die Antwort spiegelt nur die SEQ der Anfrage. Nicht-monotone,
+          wiederholte und Random-SEQ-Werte werden daher alle gespiegelt
+          beantwortet (kein boardseitiger SEQ-Zähler -> keine Drift möglich).
+
+SEQ-Semantik (Step 10, festgehalten in NOTES.md): Board-seitig gibt es KEINE
+erwartete SEQ; SEQ dient ausschliesslich der Korrelation/Dedupe beim Host.
 
 Voraussetzung: Board läuft mit aktueller Firmware, Port korrekt (argv[1] oder DEFAULT_PORT).
 """
+import random
 import sys
 import time
 import serial
@@ -862,9 +883,187 @@ def test_busy_guard(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
     return ok, seq
 
 
+# ---------------------------------------------------------------------------
+# Negativ-Suite (Step 10: Parser-/Protokoll-Härtung)
+# ---------------------------------------------------------------------------
+
+NEG_TIMEOUT = 2.0        # s: Wartezeit auf "Board antwortet NICHT"
+RECOVERY_RETRIES = 3     # max. Gültig-Frames bis Parser wieder synchron ist
+
+
+def _send(ser: serial.Serial, frame: bytes):
+    ser.reset_input_buffer()
+    ser.write(frame)
+    ser.flush()
+
+
+def expect_silence(ser: serial.Serial, label: str) -> bool:
+    """Prüft, dass das Board innerhalb NEG_TIMEOUT s GAR NICHT antwortet."""
+    parsed = read_frame(ser, timeout=NEG_TIMEOUT)
+    if parsed is not None:
+        print(f"[FAIL] {label}: Board hat trotzdem geantwortet (CMD {parsed[0]:#04x})")
+        return False
+    print(f"[OK]   {label}: keine Antwort (stiller Verwurf wie erwartet)")
+    return True
+
+
+def expect_recovery(ser: serial.Serial, seq: int, payload: bytes = b"resync") -> bool:
+    """Schickt bis zu RECOVERY_RETRIES identische gültige ECHO-Frames und
+    verlangt, dass mindestens eines gespiegelt beantwortet wird. Der Parser
+    frisst bei fehlgesynchronisiertem Zustand eine feste Zahl Bytes des Folge-
+    streams; mit wiederholten identischen Frames ist die Erholung deterministisch
+    innerhalb von RECOVERY_RETRIES Versuchen."""
+    frame = build_frame(CMD_ECHO, seq, payload)
+    for attempt in range(RECOVERY_RETRIES):
+        _send(ser, frame)
+        parsed = read_frame(ser, timeout=NEG_TIMEOUT)
+        if parsed is not None and parsed[0] == CMD_ECHO and parsed[1] == seq \
+                and parsed[2] == payload:
+            print(f"[OK]   Resync nach Versuch {attempt + 1}: Frame gespiegelt (SEQ {seq})")
+            return True
+    print("[FAIL] Resync: Board antwortet auch nach "
+          f"{RECOVERY_RETRIES} gültigen Frames nicht")
+    return False
+
+
+def test_corrupt_crc(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 16 (Step 10): CRC-Byte geflippt -> Board schweigt; danach Resync ok."""
+    seq = seq_start
+    bad = bytearray(build_frame(CMD_ECHO, seq, b"corrupt-crc-check"))
+    bad[-1] ^= 0xFF                      # CRC zerstören (XOR 0xFF: sicher falsch)
+    _send(ser, bytes(bad))
+    ok = expect_silence(ser, "kaputtes CRC")
+    ok &= expect_recovery(ser, seq)       # Resync: gültiges Frame danach wirkt
+    return ok, seq + 1
+
+
+def test_fragmented_frames(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 17 (Step 10): Zerstückelte Frames – Bytes einzeln mit random
+    sleep(10..100 ms) senden; der byteweise Parser muss korrekt reassemblieren."""
+    ok = True
+    seq = seq_start
+    for size in (0, 7, 64):
+        payload = bytes((seq * 13 + i) & 0xFF for i in range(size))
+        frame = build_frame(CMD_ECHO, seq, payload)
+        ser.reset_input_buffer()
+        for byte in frame:
+            ser.write(bytes([byte]))
+            ser.flush()
+            time.sleep(random.uniform(0.010, 0.100))   # 10..100 ms Pause
+        parsed = read_frame(ser, timeout=NEG_TIMEOUT)
+        if parsed is None:
+            ok = False
+            print(f"[FAIL] Fragmentierung size={size}: keine/ungültige Antwort")
+        else:
+            cmd, rseq, rpayload = parsed
+            if cmd != CMD_ECHO or rseq != seq or rpayload != payload:
+                ok = False
+                print(f"[FAIL] Fragmentierung size={size}: Antwort falsch "
+                      f"(CMD {cmd:#04x}, SEQ {rseq}, len {len(rpayload)})")
+            else:
+                print(f"[OK]   Fragmentierung size={size}: korrekt reassembliert, "
+                      "SEQ gespiegelt")
+        seq += 1
+    return ok, seq
+
+
+def test_len_lie(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 18 (Step 10): LEN-Lüge in beide Richtungen.
+
+    a) deklariert MEHR als gesendet (LEN=10, nur 3 Payload-Bytes + CRC):
+       Der Parser wartet auf nicht existierende Bytes -> keine Antwort; die
+       folgenden Bytes werden als Payload/CRC verbraucht, bis der Parser
+       wieder synchronisiert.
+    b) deklariert WENIGER als gesendet (LEN=2, 5 Payload-Bytes + CRC): Der
+      Parser komplettiert einen Fake-Frame, verwirft ihn am CRC-Fehler und
+       scannt den Rest nach AA 55 -> keine Antwort (Payload ohne AA/0x55).
+    In beiden Fällen: deterministisch schweigen, danach Resync ok.
+    """
+    ok = True
+    seq = seq_start
+
+    # a) LEN-Lüge: deklariert mehr als gesendet. LEN wird per Hand gesetzt,
+    #    damit build_frame() die Länge nicht korrekt nachzieht.
+    payload_a = b"\x11\x22\x33"
+    body = bytes([0xAA, 0x55, CMD_ECHO, seq & 0xFF, 10, 0]) + payload_a
+    lie_a = body + bytes([crc8_atm(body)])   # CRC passt zum gekürzten Payload,
+                                              # aber LEN(10) > reale 3 Bytes
+    _send(ser, lie_a)
+    ok &= expect_silence(ser, "LEN-Lüge (deklariert mehr als gesendet)")
+    ok &= expect_recovery(ser, seq)
+    seq += 1
+
+    # b) LEN-Lüge: deklariert weniger als gesendet.
+    payload_b = b"\x33\x44\x55\x66\x77"      # bewusst ohne 0xAA/0x55-Bytes
+    body = bytes([0xAA, 0x55, CMD_ECHO, seq & 0xFF, 2, 0]) + payload_b
+    lie_b = body + bytes([crc8_atm(body)])
+    _send(ser, lie_b)
+    ok &= expect_silence(ser, "LEN-Lüge (deklariert weniger als gesendet)")
+    ok &= expect_recovery(ser, seq)
+    return ok, seq + 1
+
+
+def test_sync_glitch(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 19 (Step 10): SYNC-Störung – ein vorangestelltes 0xAA vor JEDEM
+    echten Frame. Der Parser muss jeden Frame trotzdem finden (Step-10-Fix:
+    repeated 0xAA bleibt im Sync-Jagd-Zustand statt das folgende 0x55 zu
+    verschlucken)."""
+    ok = True
+    seq = seq_start
+    for i in range(5):
+        payload = bytes([i & 0xFF]) * (i + 1)
+        _send(ser, b"\xAA" + build_frame(CMD_ECHO, seq, payload))
+        parsed = read_frame(ser, timeout=NEG_TIMEOUT)
+        if parsed is None:
+            ok = False
+            print(f"[FAIL] SYNC-Störung #{i}: Board fand den Frame nicht")
+        else:
+            cmd, rseq, rpayload = parsed
+            if cmd != CMD_ECHO or rseq != seq or rpayload != payload:
+                ok = False
+                print(f"[FAIL] SYNC-Störung #{i}: falsche Antwort "
+                      f"(CMD {cmd:#04x}, SEQ {rseq})")
+            else:
+                print(f"[OK]   SYNC-Störung #{i}: vorangestelltes 0xAA überstanden, "
+                      "SEQ gespiegelt")
+        seq += 1
+    return ok, seq
+
+
+def test_seq_drift(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 20 (Step 10): SEQ-Drift-Szenario gemäss decideder Semantik.
+
+    Das Board akzeptiert JEDE Frame mit korrektem CRC unabhängig von der SEQ
+    und spiegelt sie nur in die Antwort (SEQ = Korrelation beim Host).
+    Nicht-monotone, wiederholte und willkürliche SEQ-Werte werden daher alle
+    gespiegelt beantwortet; boardseitig kann keine Drift entstehen.
+    """
+    ok = True
+    seqs = [seq_start & 0xFF, (seq_start + 5) & 0xFF, (seq_start + 3) & 0xFF,
+            (seq_start - 2) & 0xFF]           # nicht-monoton: vorwärts/rückwärts
+    seqs.append(seqs[1])                      # Duplikat (wiederholte SEQ)
+    for s in seqs:
+        payload = bytes([s & 0xFF])
+        _send(ser, build_frame(CMD_ECHO, s, payload))
+        parsed = read_frame(ser, timeout=NEG_TIMEOUT)
+        if parsed is None:
+            ok = False
+            print(f"[FAIL] SEQ-Drift: SEQ {s:#04x} wurde nicht beantwortet")
+        else:
+            cmd, rseq, rpayload = parsed
+            if cmd != CMD_ECHO or rseq != s or rpayload != payload:
+                ok = False
+                print(f"[FAIL] SEQ-Drift: SEQ {s:#04x} -> Antwort "
+                      f"(CMD {cmd:#04x}, SEQ {rseq:#04x})")
+            else:
+                print(f"[OK]   SEQ-Drift: SEQ {s:#04x} gespiegelt "
+                      "(Board unabhängig von SEQ-Reihenfolge)")
+    return ok, seq_start  # host-seitiger SEQ-Zähler hängt an diesem Test nicht
+
+
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3+4+5+6+7+8+9) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2..10, inkl. Negativ-Suite) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -872,7 +1071,8 @@ def main() -> int:
         return 2
 
     time.sleep(2)  # Board-Reset/Enumeration abwarten
-    # SEQ-Werte müssen sequenziell sein (Board erwartet aufsteigende SEQ ab 0).
+    # Das Board prüft die SEQ nicht (Step-10-Semantik: nur gespiegelt/korreliert);
+    # aufsteigende Werte sind Konvention, keine Protokoll-Anforderung.
     ok1, seq = test_echo_roundtrip(ser, 0)
     ok2, seq = test_oversize_len(ser, seq)
     ok3 = test_unknown_cmd(ser, seq)
@@ -889,8 +1089,14 @@ def main() -> int:
     ok13, seq = test_start_done(ser, seq)            # Step 8: START->DONE + NO_MOVE
     ok14, seq = test_start_done_repeated(ser, seq)   # Step 8: Mehrfach START->DONE
     ok15, seq = test_stop(ser, seq)                  # Step 9: STOP mitten im Move / ohne Move
+    ok16, seq = test_corrupt_crc(ser, seq)           # Step 10: kaputtes CRC + Resync
+    ok17, seq = test_fragmented_frames(ser, seq)     # Step 10: Zerstückelung
+    ok18, seq = test_len_lie(ser, seq)               # Step 10: LEN-Lüge beide Richtungen
+    ok19, seq = test_sync_glitch(ser, seq)           # Step 10: 0xAA vor jedes Frame
+    ok20, _seq = test_seq_drift(ser, seq)            # Step 10: SEQ-Semantik
     ok = (ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
-          and ok8 and ok9 and ok10 and ok11 and ok12 and ok13 and ok14 and ok15)
+          and ok8 and ok9 and ok10 and ok11 and ok12 and ok13 and ok14 and ok15
+          and ok16 and ok17 and ok18 and ok19 and ok20)
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
