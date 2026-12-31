@@ -1,5 +1,5 @@
 """Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR), Step 4 (QUERY/STATUS),
-Step 5 (MOTOR_ON/MOTOR_OFF), Step 6 (SET_HOMING) und Step 8 (START/DONE).
+Step 5 (MOTOR_ON/MOTOR_OFF), Step 6 (SET_HOMING), Step 8 (START/DONE) und Step 9 (STOP).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
@@ -38,6 +38,9 @@ Tests:
           plausibler Zeit; danach kein zweites DONE.
   Test 14 (Step 8): Mehrfach START->DONE: jeden Durchlauf frisch laden
           (DONE löscht die Segmente), jeder DONE trägt die eigene START-SEQ.
+  Test 15 (Step 9): STOP ohne laufenden Move -> ACK; Mehrfach-STOP stabil;
+          LEN≠0 -> NACK 0x02; langer Move + STOP mitten im Move -> ACK, danach
+          QUERY: alle n_seg=0, KEIN DONE; erneuter START läuft wieder (TIM2-Ruhe).
 
 SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
 sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
@@ -61,6 +64,7 @@ CMD_MOTOR_ON = 0x04
 CMD_MOTOR_OFF = 0x05
 CMD_SET_HOMING = 0x06
 CMD_START = 0x07          # Step 8 (START) – hier nur als Trigger für Test 12 genutzt
+CMD_STOP = 0x08           # Step 9 (STOP)
 CMD_UNKNOWN_TEST = 0x7F
 RESP_STATUS = 0x82
 RESP_ACK = 0x80
@@ -498,6 +502,11 @@ SHORT_MOVE_COUNT = 1_000
 SHORT_DONE_TIMEOUT = 10.0      # s: Wartezeit auf DONE nach START (großzügig)
 NO_EXTRA_FRAME_WAIT = 0.7     # s: "genau ein DONE"-Prüfung (kein zweites DONE)
 
+# Step 9 / Test 15: Länge des Moves, der während der Fahrt gestoppt wird.
+# 100_000 Steps dauern bei max. 22600 Steps/s grob ≥4.4 s (inkl. Jerk-Rampe
+# deutlich mehr) – lang genug, um STOP sicher mitten im Move zu senden.
+STOP_MOVE_COUNT = 100_000
+
 
 def test_start_done(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
     """Test 13 (Step 8): START ohne Move -> NACK 0x05; kurzer Move + START -> genau ein DONE.
@@ -627,6 +636,117 @@ def test_start_done_repeated(ser: serial.Serial, seq_start: int) -> tuple[bool, 
     return ok, seq
 
 
+def test_stop(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 15 (Step 9): STOP ohne Move, Mehrfach-STOP, LEN-Lüge, STOP mitten im Move.
+
+    Phasen:
+      a) STOP ohne laufenden Move -> ACK; 3× STOP hintereinander -> stabil.
+      b) STOP mit LEN=1 -> NACK 0x02 (BAD_LEN).
+      c) Langen Move laden + START (ACK), mitten im Move STOP -> ACK;
+         danach QUERY: alle n_seg=0; kein DONE-Frame in einem kurzen Fenster.
+      d) TIM2-Ruhe verifizieren: kurzer Move laden + START -> ACK + DONE.
+
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+
+    # a) STOP ohne laufenden Move (3× hintereinander: Mehrfach-STOP stabil).
+    for i in range(3):
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_STOP, seq, b""))
+        ser.flush()
+        ok &= expect_response(ser, seq, RESP_ACK, b"", f"STOP ohne Move #{i}")
+        seq += 1
+
+    # b) LEN-Lüge bei STOP -> NACK BAD_LEN.
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_STOP, seq, bytes([0x00])))
+    ser.flush()
+    ok &= expect_response(ser, seq, RESP_NACK, bytes([NACK_BAD_LEN]), "STOP LEN=1 -> NACK 0x02")
+    seq += 1
+
+    # c) Langen Move laden + starten, mitten im Move stoppen.
+    load_payload = bytes([0, 0, 1]) + segment_wire(STOP_MOVE_COUNT, -1)
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_LOAD_MOTOR, seq, load_payload))
+    ser.flush()
+    if not expect_response(ser, seq, RESP_ACK, b"", "STOP-Test: langen Move laden"):
+        return False, seq
+    seq += 1
+
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_START, seq, b""))
+    ser.flush()
+    start_resp = read_frame(ser, timeout=5.0)
+    if start_resp is None or start_resp[0] != RESP_ACK:
+        print("[FAIL] STOP-Test: START ohne Move lieferte kein ACK")
+        return False, seq
+    seq += 1
+
+    # Mitten im Move stoppen (Move dauert grob ≥4 s; STOP kommt sofort nach dem
+    # START-ACK -> sicher während der Fahrt).
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_STOP, seq, b""))
+    ser.flush()
+    ok &= expect_response(ser, seq, RESP_ACK, b"", "STOP mitten im Move")
+    seq += 1
+
+    # QUERY (mit kurzen Retries: die Segment-Lösung hängt an der Move-Ende-Flanke).
+    deadline = time.time() + 2.0
+    all_zero = False
+    while time.time() < deadline:
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_QUERY, seq, b""))
+        ser.flush()
+        parsed = read_frame(ser)
+        if parsed is not None and parsed[0] == RESP_STATUS:
+            decoded = parse_status(parsed[2])
+            if decoded is not None and all(n_seg == 0 for n_seg, _ in decoded[2]):
+                all_zero = True
+                break
+        time.sleep(0.05)
+    if all_zero:
+        print("[OK]   STOP mitten im Move: QUERY meldet danach alle n_seg=0")
+    else:
+        ok = False
+        print("[FAIL] STOP: QUERY meldet nach 2 s noch geladene Segmente")
+
+    # Kein DONE nach STOP (Spec-Annahme Step 9): in einem kurzen Fenster darf
+    # kein Frame eintreffen.
+    extra = read_frame(ser, timeout=NO_EXTRA_FRAME_WAIT)
+    if extra is not None:
+        ok = False
+        print(f"[FAIL] STOP: unerwartetes Frame nach STOP (CMD {extra[0]:#04x}) "
+              "– erwartet: gar nichts (kein DONE nach STOP)")
+    else:
+        print("[OK]   kein DONE/nachfolgendes Frame nach STOP")
+
+    # d) TIM2-Ruhe verifizieren: kurzer Move muss wieder laufen und enden.
+    load_payload = bytes([0, 0, 1]) + segment_wire(SHORT_MOVE_COUNT, -1)
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_LOAD_MOTOR, seq, load_payload))
+    ser.flush()
+    if not expect_response(ser, seq, RESP_ACK, b"", "STOP-Test: kurzer Move nach STOP laden"):
+        return False, seq
+    seq += 1
+
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_START, seq, b""))
+    ser.flush()
+    if read_frame(ser, timeout=5.0) is None:
+        ok = False
+        print("[FAIL] STOP-Test: START nach STOP ohne ACK")
+    done_resp = read_frame(ser, timeout=SHORT_DONE_TIMEOUT)
+    if done_resp is None or done_resp[0] != RESP_DONE:
+        ok = False
+        print("[FAIL] STOP-Test: MOVE nach STOP endet nicht (kein DONE) – TIM2 läuft nicht wieder")
+    else:
+        print("[OK]   MOVE nach STOP läuft wieder durch (DONE empfangen)")
+    seq += 1
+    return ok, seq
+
+
 def test_busy_guard(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
     """Test 12 (Step 7): Busy-Guard während eines laufenden Moves.
 
@@ -744,7 +864,7 @@ def test_busy_guard(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
 
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3+4+5+6+7+8) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2+3+4+5+6+7+8+9) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -768,8 +888,9 @@ def main() -> int:
     ok12, seq = test_busy_guard(ser, seq)            # Step 7: Busy-Guard während Move
     ok13, seq = test_start_done(ser, seq)            # Step 8: START->DONE + NO_MOVE
     ok14, seq = test_start_done_repeated(ser, seq)   # Step 8: Mehrfach START->DONE
+    ok15, seq = test_stop(ser, seq)                  # Step 9: STOP mitten im Move / ohne Move
     ok = (ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
-          and ok8 and ok9 and ok10 and ok11 and ok12 and ok13 and ok14)
+          and ok8 and ok9 and ok10 and ok11 and ok12 and ok13 and ok14 and ok15)
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
