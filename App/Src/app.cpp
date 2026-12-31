@@ -53,10 +53,12 @@ static void send_nack(uint8_t seq, NackReason reason) {
 
 // Step 3: LOAD_MOTOR (0x02).
 // Payload: motor u8, dir u8, n_seg u8, n_seg×Segment (count u32 LE + delta i32 LE).
-// Prüf-Reihenfolge (dokumentiert): BUSY -> Mindestlänge -> motor -> n_seg -> exakte LEN.
+// Prüf-Reihenfolge (Step 7 festgelegt): Struktur-Prüfungen ERST (Mindestlänge ->
+// motor -> n_seg -> exakte LEN), dann BUSY-ZULEST vor dem Side-Effect.
+// Begründung Step 7: Ein falscher Motor soll auch bei laufendem Move als
+// BAD_MOTOR antworten, nicht als BUSY.
 // n_seg=0 ist erlaubt (segmentloser Motor; motion.cpp behandelt seg[0]==nullptr als done).
 static void handle_load_motor(const uint8_t* payload, uint16_t n, uint8_t seq) {
-  if (move_busy()) { send_nack(seq, BUSY); return; }
   if (n < 3) { send_nack(seq, BAD_LEN); return; }
 
   const uint8_t motor_idx = payload[0];
@@ -66,6 +68,9 @@ static void handle_load_motor(const uint8_t* payload, uint16_t n, uint8_t seq) {
   if (n_seg > 8) { send_nack(seq, BAD_PARAM); return; }
 
   if ((uint32_t)n != 3u + 8u * (uint32_t)n_seg) { send_nack(seq, BAD_LEN); return; }
+
+  // Step 7: Busy-Guard ZULEST nach allen Struktur-Prüfungen, VOR dem Side-Effect.
+  if (move_busy()) { send_nack(seq, BUSY); return; }
 
   Segment segs[8];
   for (uint8_t i = 0; i < n_seg; i++) {
@@ -85,15 +90,18 @@ static void handle_load_motor(const uint8_t* payload, uint16_t n, uint8_t seq) {
 
 // Step 5: MOTOR_ON (0x04) / MOTOR_OFF (0x05). Payload = motor u8 (exakt 1 Byte).
 // ON -> TMC2209::enable() (EN-Pin LOW, active low); OFF -> disable() (HIGH).
-// Prüf-Reihenfolge wie Step 3: BUSY -> LEN != 1 (BAD_LEN) -> motor>4 (BAD_MOTOR).
+// Prüf-Reihenfolge (Step 7 festgelegt): Struktur ERST (LEN != 1 -> BAD_LEN,
+// motor>4 -> BAD_MOTOR), dann BUSY-ZULEST vor dem Side-Effect.
 // Hinweis (Step-5-Spec): MOTOR_OFF stoppt einen laufenden Move NICHT (TIM2/toggleStep
 // laufen weiter); die Busy-Ablehnung kommt ausschließlich aus der Spec-Busy-Regel.
 static void handle_motor_on_off(const uint8_t* payload, uint16_t n, uint8_t seq, bool on) {
-  if (move_busy()) { send_nack(seq, BUSY); return; }
   if (n != 1) { send_nack(seq, BAD_LEN); return; }   // Payload muss exakt 1 Byte sein
 
   const uint8_t motor_idx = payload[0];
   if (motor_idx > 4) { send_nack(seq, BAD_MOTOR); return; }
+
+  // Step 7: Busy-Guard ZULEST nach allen Struktur-Prüfungen, VOR dem Side-Effect.
+  if (move_busy()) { send_nack(seq, BUSY); return; }
 
   TMC2209* drv = motor_at(motor_idx)->driver;
   if (on) drv->enable(); else drv->disable();
@@ -136,17 +144,20 @@ static void handle_query(uint16_t n, uint8_t seq) {
 }
 
 // Step 6: SET_HOMING (0x06). Payload = 1 Byte (0x01 an / 0x00 aus).
-// Prüf-Reihenfolge wie Step 3/5: BUSY -> LEN != 1 (BAD_LEN) -> Wert nicht 0/1
-// (BAD_PARAM). Busy während Move → NACK 0x04 (Spec; ein Flag-Wechsel mitten im
-// Move wäre sonst wirkungslos/race, weil movement_start() das Flag kopiert).
+// Prüf-Reihenfolge (Step 7 festgelegt): Struktur ERST (LEN != 1 -> BAD_LEN,
+// Wert nicht 0/1 -> BAD_PARAM), dann BUSY-ZULEST vor dem Side-Effect.
+// Busy während Move → NACK 0x04 (Spec; ein Flag-Wechsel mitten im Move wäre
+// sonst wirkungslos/race, weil movement_start() das Flag kopiert).
 // Das Flag ist persistent (motion.cpp) und wird von movement_start() in den
 // laufenden Move übernommen; der IRQ endet dann bei getDiag() mit Homed.
 static void handle_set_homing(const uint8_t* payload, uint16_t n, uint8_t seq) {
-  if (move_busy()) { send_nack(seq, BUSY); return; }
   if (n != 1) { send_nack(seq, BAD_LEN); return; }   // Payload muss exakt 1 Byte sein
 
   const uint8_t value = payload[0];
   if (value != 0 && value != 1) { send_nack(seq, BAD_PARAM); return; }
+
+  // Step 7: Busy-Guard ZULEST nach allen Struktur-Prüfungen, VOR dem Side-Effect.
+  if (move_busy()) { send_nack(seq, BUSY); return; }
 
   set_homing_enabled(value != 0);
   connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
@@ -201,6 +212,9 @@ void app_loop(void) {
       // TODO(Step 2+): implementieren. Vorerst bewusst keine Antwort (ignoriert),
       // damit der Host bei unbearbeiteten Commands nicht mit einem falschen
       // NACK-Grund missverstanden wird.
+      // Step 7: START bekommt seinen Busy-Guard (move_busy() -> NACK BUSY) in
+      // Stufe 8, wenn der START-Zweig implementiert wird. Guard-Punkt: direkt
+      // nach der LEN-Prüfung, VOR movement_start().
       break;
 
     default:
