@@ -73,7 +73,7 @@ import time
 import serial
 
 # Wiederverwendung statt Doppel-Implementierung (siehe main.py-Kopfdaten):
-from main import build_frame, parse_frame, crc8_atm  # noqa: F401 (crc8_atm nur für Referenz)
+from Host.interface import build_frame, parse_frame, crc8_atm  # noqa: F401 (crc8_atm nur für Referenz)
 
 DEFAULT_PORT = "COM4"
 BAUD = 115200  # CDC ignoriert die Baudrate, ist aber harmlos
