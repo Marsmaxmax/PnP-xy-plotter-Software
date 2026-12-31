@@ -1,5 +1,5 @@
-"""Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR), Step 4 (QUERY/STATUS)
-und Step 5 (MOTOR_ON/MOTOR_OFF).
+"""Protokoll-Tests für Step 2 (ECHO final), Step 3 (LOAD_MOTOR), Step 4 (QUERY/STATUS),
+Step 5 (MOTOR_ON/MOTOR_OFF) und Step 6 (SET_HOMING).
 
 CRC-/Frame-Funktionen werden aus main.py importiert (nicht doppelt implementiert):
   crc8_atm(), build_frame(), parse_frame()
@@ -24,6 +24,10 @@ Tests:
           Verifikation via Strom/Geräusch oder später.
   Test 9 (Step 5): MOTOR_ON motor=5 -> NACK 0x03; LEN≠1 (LEN=0 und LEN=2)
           -> NACK 0x02.
+  Test 10 (Step 6): SET_HOMING 1 -> QUERY zeigt homing=1; SET_HOMING 0 -> 0
+          (Flag ist persistent, überlebt auch DONE/STOP).
+  Test 11 (Step 6): SET_HOMING Wert=2 -> NACK 0x06 (BAD_PARAM); LEN≠1
+          (LEN=0 und LEN=2) -> NACK 0x02 (BAD_LEN).
 
 SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
 sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
@@ -45,6 +49,7 @@ CMD_LOAD_MOTOR = 0x02
 CMD_QUERY = 0x03
 CMD_MOTOR_ON = 0x04
 CMD_MOTOR_OFF = 0x05
+CMD_SET_HOMING = 0x06
 CMD_UNKNOWN_TEST = 0x7F
 RESP_STATUS = 0x82
 RESP_ACK = 0x80
@@ -401,9 +406,70 @@ def test_motor_on_off_negative(ser: serial.Serial, seq_start: int) -> tuple[bool
     return ok, seq
 
 
+def query_homing(ser: serial.Serial, seq: int):
+    """Schickt QUERY und liefert das homing-Byte aus STATUS (oder None)."""
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_QUERY, seq, b""))
+    ser.flush()
+    parsed = read_frame(ser)
+    if parsed is None or parsed[0] != RESP_STATUS:
+        return None
+    decoded = parse_status(parsed[2])
+    if decoded is None:
+        return None
+    return decoded[1]
+
+
+def test_set_homing_persist(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 10 (Step 6): SET_HOMING 1 -> QUERY homing=1; SET_HOMING 0 -> 0.
+
+    Antworten auf SET_HOMING sind ACK (0x80, leeres Payload, gespiegelte SEQ).
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+    for value, want in ((1, 1), (0, 0)):
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_SET_HOMING, seq, bytes([value])))
+        ser.flush()
+        ok &= expect_response(ser, seq, RESP_ACK, b"", f"SET_HOMING {value}")
+        seq += 1
+
+        homing = query_homing(ser, seq)
+        seq += 1
+        if homing != want:
+            ok = False
+            print(f"[FAIL] SET_HOMING {value}: QUERY meldet homing={homing}, erwartet {want}")
+        else:
+            print(f"[OK]   SET_HOMING {value}: QUERY meldet homing={want}")
+    return ok, seq
+
+
+def test_set_homing_negative(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 11 (Step 6): SET_HOMING Wert=2 -> NACK 0x06; LEN≠1 -> NACK 0x02.
+
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    ok = True
+    seq = seq_start
+
+    cases = [
+        (bytes([2]), bytes([NACK_BAD_PARAM]), "SET_HOMING Wert=2"),
+        (b"", bytes([NACK_BAD_LEN]), "SET_HOMING LEN=0"),
+        (b"\x01\x00", bytes([NACK_BAD_LEN]), "SET_HOMING LEN=2"),
+    ]
+    for payload, want_reason, label in cases:
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_SET_HOMING, seq, payload))
+        ser.flush()
+        ok &= expect_response(ser, seq, RESP_NACK, want_reason, label)
+        seq += 1
+    return ok, seq
+
+
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3+4+5) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2+3+4+5+6) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -422,7 +488,10 @@ def main() -> int:
     ok6b = test_query_bad_len(ser, seq)            # Step 4: LEN-Lüge -> NACK BAD_LEN
     ok8, seq = test_motor_on_off_positive(ser, seq)  # Step 5: ON/OFF Motor 0..4 -> ACK
     ok9, seq = test_motor_on_off_negative(ser, seq)  # Step 5: motor=5 / LEN≠1 -> NACK
-    ok = ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b and ok8 and ok9
+    ok10, seq = test_set_homing_persist(ser, seq)    # Step 6: SET_HOMING an/aus sichtbar
+    ok11, seq = test_set_homing_negative(ser, seq)   # Step 6: Wert=2 / LEN≠1 -> NACK
+    ok = (ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
+          and ok8 and ok9 and ok10 and ok11)
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
