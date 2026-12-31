@@ -28,6 +28,10 @@ Tests:
           (Flag ist persistent, überlebt auch DONE/STOP).
   Test 11 (Step 6): SET_HOMING Wert=2 -> NACK 0x06 (BAD_PARAM); LEN≠1
           (LEN=0 und LEN=2) -> NACK 0x02 (BAD_LEN).
+  Test 12 (Step 7): Busy-Guard während eines laufenden Moves: LOAD_MOTOR,
+          MOTOR_ON, MOTOR_OFF, SET_HOMING -> alle NACK 0x04 (BUSY, gespiegelte
+          SEQ); ECHO + QUERY gehen durch. Voraussetzung: START implementiert
+          (Stufe 8) – ohne Antwort auf START wird der Test übersprungen [INFO].
 
 SEQ-Consistency: Das Board verwirft Frames mit falschem SEQ (rx_expected zählt
 sequenziell ab 0). Alle Tests verwenden daher durchgereichte, aufsteigende SEQ-Werte.
@@ -50,13 +54,17 @@ CMD_QUERY = 0x03
 CMD_MOTOR_ON = 0x04
 CMD_MOTOR_OFF = 0x05
 CMD_SET_HOMING = 0x06
+CMD_START = 0x07          # Step 8 (START) – hier nur als Trigger für Test 12 genutzt
 CMD_UNKNOWN_TEST = 0x7F
 RESP_STATUS = 0x82
 RESP_ACK = 0x80
 RESP_NACK = 0x81
+RESP_DONE = 0x83          # Step 8: DONE trägt die SEQ des START
 NACK_UNKNOWN_CMD = 0x01
 NACK_BAD_LEN = 0x02
 NACK_BAD_MOTOR = 0x03
+NACK_BUSY = 0x04
+NACK_NO_MOVE = 0x05
 NACK_BAD_PARAM = 0x06
 
 # Ab Stufe 4 antwortet das Board auf QUERY (0x03) mit STATUS (0x82, 42 Bytes).
@@ -467,9 +475,133 @@ def test_set_homing_negative(ser: serial.Serial, seq_start: int) -> tuple[bool, 
     return ok, seq
 
 
+# Step 7 / Test 12: Länge des "langen Moves". Pro Segment count Steps, delta=-1
+# beschleunigt pro Step bis MIN_STEP_TIME (motion.cpp: 44 Ticks -> max. 22600
+# Steps/s). 8×BUSY_MOVE_COUNT Steps dauern damit grob
+# 8*count/22600 Sekunden – lang genug, um die Test-Frames sicher während der
+# Fahrt zu senden; nicht so lang, dass Test 12 auf DONE warten müsste (Timeout).
+BUSY_MOVE_COUNT = 20_000
+BUSY_DONE_TIMEOUT = 15.0   # s: Wartezeit auf Move-Ende/DONE in Phase C von Test 12
+
+
+def test_busy_guard(ser: serial.Serial, seq_start: int) -> tuple[bool, int]:
+    """Test 12 (Step 7): Busy-Guard während eines laufenden Moves.
+
+    Phasen:
+      A) Langen Move laden + starten. Antwortet das Board nicht auf START
+         (Step 8 noch nicht implementiert), wird der Test übersprungen [INFO].
+      B) Während der Fahrt: LOAD_MOTOR, MOTOR_ON, MOTOR_OFF, SET_HOMING ->
+         alle NACK 0x04 (BUSY) mit gespiegelter SEQ; ECHO + QUERY gehen durch
+         (QUERY meldet state=0 Running).
+      C) Nach Move-Ende (DONE ab Stufe 8) ist LOAD_MOTOR wieder ACK-fähig.
+
+    Liefert (ok, nächste zu erwartende Board-SEQ).
+    """
+    seq = seq_start
+
+    # Phase A: langen Move laden und starten.
+    load_payload = bytes([0, 0, 8]) + \
+        b"".join(segment_wire(BUSY_MOVE_COUNT, -1) for _ in range(8))
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_LOAD_MOTOR, seq, load_payload))
+    ser.flush()
+    if not expect_response(ser, seq, RESP_ACK, b"", "Busy-Test: LOAD_MOTOR vor START"):
+        return False, seq
+    seq += 1
+
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_START, seq, b""))
+    ser.flush()
+    start_resp = read_frame(ser, timeout=1.0)
+    if start_resp is None:
+        print("[INFO] Busy-Test übersprungen: START (0x07) wird noch nicht "
+              "beantwortet (Stufe 8 offen) – kein Move möglich.")
+        return True, seq
+    cmd, rseq, payload = start_resp
+    if cmd == RESP_DONE:
+        print("[INFO] Busy-Test: START wurde sofort mit DONE beantwortet – "
+              "Move zu kurz für Busy-Prüfung, übersprungen.")
+        return True, seq + 1
+    if cmd == RESP_NACK and payload == bytes([NACK_NO_MOVE]):
+        print("[FAIL] Busy-Test: START wurde mit NACK NO_MOVE beantwortet, "
+              "obwohl ein Move geladen ist")
+        return False, seq + 1
+    # Unerwartete START-Antwort (z.B. NACK BAD_LEN aus Stufe 8): nicht bewerten,
+    # aber die Busy-Prüfung der übrigen Befehle hängt am laufenden Move.
+    print(f"[INFO] Busy-Test: START-Antwort CMD {cmd:#04x} – fahre fort, "
+          "sofern ein Move läuft.")
+
+    # Phase B: verbotene Befehle während der Fahrt -> NACK BUSY 0x04.
+    ok = True
+    busy_cases = [
+        (CMD_LOAD_MOTOR, load_payload, "LOAD_MOTOR"),
+        (CMD_MOTOR_ON, bytes([0]), "MOTOR_ON"),
+        (CMD_MOTOR_OFF, bytes([0]), "MOTOR_OFF"),
+        (CMD_SET_HOMING, bytes([1]), "SET_HOMING"),
+    ]
+    for cmd_b, payload_b, label in busy_cases:
+        ser.reset_input_buffer()
+        ser.write(build_frame(cmd_b, seq, payload_b))
+        ser.flush()
+        ok &= expect_response(ser, seq, RESP_NACK, bytes([NACK_BUSY]),
+                              f"Busy-Guard: {label} während Move")
+        seq += 1
+
+    # ECHO und QUERY gehen immer durch (NOTES.md Busy-Regeln).
+    echo_payload = b"busy-echo"
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_ECHO, seq, echo_payload))
+    ser.flush()
+    ok &= expect_response(ser, seq, CMD_ECHO, echo_payload, "Busy-Guard: ECHO")
+    seq += 1
+
+    ser.reset_input_buffer()
+    ser.write(build_frame(CMD_QUERY, seq, b""))
+    ser.flush()
+    parsed = read_frame(ser)
+    if parsed is None or parsed[0] != RESP_STATUS:
+        ok = False
+        print("[FAIL] Busy-Guard: QUERY während Move ohne STATUS-Antwort")
+    else:
+        decoded = parse_status(parsed[2])
+        if decoded is None:
+            ok = False
+            print(f"[FAIL] Busy-Guard: QUERY-STATUS-Länge {len(parsed[2])} != 42")
+        elif parsed[1] != seq:
+            ok = False
+            print(f"[FAIL] Busy-Guard: QUERY SEQ {parsed[1]} != gespiegelt {seq}")
+        else:
+            state, _homing, _motors = decoded
+            if state != 0:
+                ok = False
+                print(f"[FAIL] Busy-Guard: QUERY meldet state={state}, erwartet 0 (Running)")
+            else:
+                print("[OK]   Busy-Guard: QUERY während Move -> state=0 Running")
+    seq += 1
+
+    # Phase C: nach Move-Ende wieder ACK-fähig. DONE kommt ab Stufe 8; wir warten
+    # höchstens BUSY_DONE_TIMEOUT s und prüfen dann LOAD_MOTOR -> ACK.
+    end_resp = read_frame(ser, timeout=BUSY_DONE_TIMEOUT)
+    if end_resp is None:
+        print("[INFO] Busy-Test Phase C übersprungen: kein Move-Ende/DONE innerhalb "
+              f"von {BUSY_DONE_TIMEOUT}s gesehen (DONE kommt ab Stufe 8).")
+        return ok, seq
+    cmd, rseq, payload = end_resp
+    if cmd == RESP_DONE:
+        ser.reset_input_buffer()
+        ser.write(build_frame(CMD_LOAD_MOTOR, seq, load_payload))
+        ser.flush()
+        ok &= expect_response(ser, seq, RESP_ACK, b"", "Busy-Guard: LOAD_MOTOR nach Move-Ende")
+        seq += 1
+    else:
+        print(f"[INFO] Busy-Test Phase C: erwartetes DONE (0x83), bekommen "
+              f"CMD {cmd:#04x} – ACK-nach-Move-Ende nicht geprüft.")
+    return ok, seq
+
+
 def main() -> int:
     port = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PORT
-    print(f"Protokoll-Tests (Step 2+3+4+5+6) auf {port} ...")
+    print(f"Protokoll-Tests (Step 2+3+4+5+6+7) auf {port} ...")
     try:
         ser = serial.Serial(port, BAUD, timeout=1)
     except serial.SerialException as e:
@@ -490,8 +622,9 @@ def main() -> int:
     ok9, seq = test_motor_on_off_negative(ser, seq)  # Step 5: motor=5 / LEN≠1 -> NACK
     ok10, seq = test_set_homing_persist(ser, seq)    # Step 6: SET_HOMING an/aus sichtbar
     ok11, seq = test_set_homing_negative(ser, seq)   # Step 6: Wert=2 / LEN≠1 -> NACK
+    ok12, seq = test_busy_guard(ser, seq)            # Step 7: Busy-Guard während Move
     ok = (ok1 and ok2 and ok3 and ok4 and ok5 and ok6a and ok6b
-          and ok8 and ok9 and ok10 and ok11)
+          and ok8 and ok9 and ok10 and ok11 and ok12)
     ser.close()
     print("ALLE TESTS OK" if ok else "TEST FEHLGESCHLAGEN")
     return 0 if ok else 1
