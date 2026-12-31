@@ -163,17 +163,75 @@ static void handle_set_homing(const uint8_t* payload, uint16_t n, uint8_t seq) {
   connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
 }
 
+// Step 8: START (0x07, LEN=0) -> geladenen Move ausführen; wenn alle Motoren
+// fertig sind -> DONE (0x83) mit leerem Payload und der SEQ des START-Frames.
+// Prüf-Reihenfolge (Step 7/8 festgelegt): LEN != 0 -> BAD_LEN, dann BUSY-ZULEST
+// vor dem Side-Effect, dann NO_MOVE (alle Motoren ohne Segmente).
+// DONE-Detektion: Flanke über move_generation() (motion.cpp), NICHT über das
+// Level-Flag last_result – sonst würde bei jedem weiteren START ein "alter"
+// DONE erneut abgeleitet. Homed endet den Move ebenfalls -> DONE wird trotzdem
+// gesendet (NOTES.md). Nach dem Senden von DONE sind alle geladenen Segmente
+// gelöscht (NOTES.md: "Nach DONE oder STOP ...").
+static Move   g_start_move;        // statisches Move-Objekt für START (NOTES Step 3/7)
+static bool   g_start_motors_set = false;
+static bool   g_done_pending = false;  // auf ein anstehendes DONE dieses Moves warten
+static uint8_t g_done_seq = 0;          // SEQ des START-Frames -> wird gespiegelt
+static uint32_t g_done_gen = 0;          // move_generation-Snapshot bei START
+
+static void clear_all_segments() {
+  for (uint8_t i = 0; i < 5; i++) set_motor_segments(i, nullptr, 0);
+}
+
+static void handle_start(uint16_t n, uint8_t seq) {
+  if (n != 0) { send_nack(seq, BAD_LEN); return; }   // START hat leeres Payload
+
+  // Step 7/8: Busy-Guard direkt nach der LEN-Prüfung, VOR movement_start().
+  if (move_busy()) { send_nack(seq, BUSY); return; }
+
+  // NO_MOVE: kein einziger Motor hat geladene Segmente.
+  bool any_loaded = false;
+  for (uint8_t i = 0; i < 5 && !any_loaded; i++)
+    if (motor_at(i)->seg[0] != nullptr) any_loaded = true;
+  if (!any_loaded) { send_nack(seq, NO_MOVE); return; }
+
+  // Motor-Pointer nur einmal ins statische Move-Objekt füllen (NOTES Step 3/7).
+  if (!g_start_motors_set) {
+    for (uint8_t i = 0; i < 5; i++) g_start_move.motors[i] = motor_at(i);
+    g_start_motors_set = true;
+  }
+
+  // movement_start() liefert false nur wenn busy oder active_motors==0 – nach
+  // den Prüfungen oben kann beides hier nicht eintreten; defensiv trotzdem
+  // absichern (doppelte Prüfung kostet nichts, kein Float im IRQ betroffen).
+  if (!movement_start(&g_start_move)) { send_nack(seq, NO_MOVE); return; }
+
+  // START erfolgreich: SEQ merken und die Move-Ende-Flanke erwarten.
+  g_done_pending = true;
+  g_done_seq = seq;
+  g_done_gen = move_generation();
+  connect::send_frame(static_cast<uint8_t>(RESP_ACK), nullptr, 0, seq);
+}
+
+// Step 8: DONE-Flankencheck – muss JEDE app_loop-Iteration laufen (auch ohne
+// eingehenden Frame), sonst wartet der Host vergebens auf ein DONE.
+static void check_move_done() {
+  if (!g_done_pending) return;
+  if (move_generation() == g_done_gen) return;   // Move läuft noch
+  g_done_pending = false;
+  connect::send_frame(static_cast<uint8_t>(RESP_DONE), nullptr, 0, g_done_seq);
+  clear_all_segments();   // NOTES.md: nach DONE sind alle geladenen Segmente weg
+}
+
 void app_init(void) {
   connect::init();
   stepper_init();
 }
 
 void app_loop(void) {
-  // Designentscheidung Step 1: Bekannte, aber noch nicht implementierte Commands
-  // (0x04..0x08) werden vorerst IGNORIERT (keine Antwort), bis die folgenden
-  // Steps sie implementieren. Unbekannte Commands -> NACK(UNKNOWN_CMD).
   // Implementiert: ECHO (Step 2), LOAD_MOTOR (Step 3), QUERY (Step 4),
-  // MOTOR_ON/OFF (Step 5), SET_HOMING (Step 6). Offen: START, STOP.
+  // MOTOR_ON/OFF (Step 5), SET_HOMING (Step 6), START (Step 8).
+  // Offen: STOP (0x08). Unbekannte Commands -> NACK(UNKNOWN_CMD).
+  check_move_done();   // Step 8: DONE-Flanke auch ohne eingehenden Frame prüfen
   static uint8_t payload[512];
   uint8_t seq = 0, cmd = 0;
   const int16_t n = connect::receive_frame(payload, sizeof(payload), seq, cmd);
@@ -208,13 +266,13 @@ void app_loop(void) {
       break;
 
     case CMD_START:
+      // Step 8: geladenen Move starten; DONE (0x83) folgt bei Move-Ende.
+      handle_start(static_cast<uint16_t>(n), seq);
+      break;
+
     case CMD_STOP:
-      // TODO(Step 2+): implementieren. Vorerst bewusst keine Antwort (ignoriert),
-      // damit der Host bei unbearbeiteten Commands nicht mit einem falschen
-      // NACK-Grund missverstanden wird.
-      // Step 7: START bekommt seinen Busy-Guard (move_busy() -> NACK BUSY) in
-      // Stufe 8, wenn der START-Zweig implementiert wird. Guard-Punkt: direkt
-      // nach der LEN-Prüfung, VOR movement_start().
+      // TODO(späterer Step): STOP ignorieren, bis er implementiert wird
+      // (keine Antwort, damit der Host keinen falschen NACK-Grund sieht).
       break;
 
     default:

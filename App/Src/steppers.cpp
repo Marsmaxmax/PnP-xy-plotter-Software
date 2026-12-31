@@ -1,6 +1,7 @@
 #include "steppers.hpp"
 #include "tmc2209.hpp"
 #include "main.h"
+#include <cstdint>
 
 /*
 fuckin hell
@@ -18,6 +19,8 @@ TMC2209 stepper2(GPIOB, GPIO_PIN_10, GPIOB, GPIO_PIN_11, GPIOB, GPIO_PIN_14, GPI
 TMC2209 stepper3(GPIOB, GPIO_PIN_15, GPIOA, GPIO_PIN_8, GPIOA, GPIO_PIN_15, GPIOC, GPIO_PIN_7, GPIOC, GPIO_PIN_6);
 TMC2209 stepper4(GPIOD, GPIO_PIN_2, GPIOD, GPIO_PIN_3, GPIOB, GPIO_PIN_5, GPIOB, GPIO_PIN_4, GPIOB, GPIO_PIN_3);
 
+
+const uint32_t BASE_JERK = 3200; //timer ticks between steps. about 3mm/s jerk or scv
 // Step 3: Motor-Instanzen + persistentes Segment-Storage liegen hier (siehe
 // steppers.hpp). seg_storage muss persistent leben, weil Motor::seg[8] nur
 // Pointer hält. Beim Start sind alle seg[] = nullptr (statische Nullinitialisierung),
@@ -45,6 +48,7 @@ void stepper_init() {
     for (int i = 0; i < 5; i++) {
         motor_instances[i].driver = drivers[i];
         motor_instances[i].done   = true;  // ohne geladene Segmente gilt der Motor als fertig
+        motor_instances[i].jerk = BASE_JERK;
         drivers[i]->init();
     }
 }

@@ -33,6 +33,12 @@ bool movement_start(Move* move);
 // Busy-Regeln aus NOTES.md; wird ab Step 7 (START) ebenfalls genutzt.
 bool move_busy();
 
+// Step 8: Monotone Zählung über alle Move-Enden (end_move in motion.cpp).
+// DONE-Detektion im Dispatcher (app.cpp): ein neuer DONE wird nur gesendet,
+// wenn sich die Generation seit dem START geändert hat -> kein Doppel-DONE
+// durch das Level-Flag last_result (das auf Done/Homed stehen bleibt).
+uint32_t move_generation();
+
 // Step 4: Pointer auf den gerade laufenden Move (nullptr, wenn keiner läuft).
 // Wird vom QUERY/STATUS-Handler gelesen.
 Move* active_move();

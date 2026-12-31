@@ -19,10 +19,20 @@ static inline void timer_stop() {
     TIM2->CR1  &= ~TIM_CR1_CEN;
 }
 
+// Step 8: monotone Move-Ende-Zählung (DONE-Flankendetektion in app.cpp).
+// last_result ist ein Level-Flag und bleibt auf Done/Homed stehen – daraus
+// darf die Mainloop keinen "neuen DONE" ableiten. Die Generation hochzählen
+// bei jedem end_move gibt dem Dispatcher eine saubere Flanke.
+volatile uint32_t g_move_generation = 0;
+
+uint32_t move_generation() { return g_move_generation; }
+
 static void end_move(MoveResult r) {
     timer_stop();
     last_result  = r;
     current_move = nullptr;
+    g_move_generation++;   // Step 8: Flanke für die DONE-Detektion (zuletzt,
+// damit last_result schon aktuell ist, wenn die Mainloop die Flanke sieht)
 }
 
 static uint32_t earliest_tick(Move* move) {
